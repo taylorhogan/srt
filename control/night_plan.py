@@ -128,9 +128,14 @@ def decide(rows, slots, min_good_hours: int = MIN_GOOD_HOURS) -> dict:
     # good hour (trees until 21 h, the moon 21-23 h, trees again from 23:15)
     # and called off a clear night the slots had filled with NGC 7640 and
     # IC 405. With no slot at all, the top row speaks, as before.
+    # And among the placed targets, the one with the most good hours speaks,
+    # not the highest-ranked (2026-11-28): Wolf 359, a 15-minute parallax
+    # visit at priority 50 with one good hour at 04:00, was placed beside
+    # NGC 2371's four-hour slot and, ranked first, called the clear night off.
     placed = {getattr(s, "name", None) for s in slots or []}
-    best, good, _alt, _type, start, _sym, _pri = next(
-        (r for r in rows if r[0] in placed), rows[0])
+    candidates = [r for r in rows if r[0] in placed]
+    best, good, _alt, _type, start, _sym, _pri = (
+        max(candidates, key=lambda r: int(r[1])) if candidates else rows[0])
     will = int(good) >= min_good_hours
     return {"best": best, "good_hours": int(good),
             "best_start": start.isoformat(timespec="minutes") if start is not None else None,

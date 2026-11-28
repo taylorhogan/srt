@@ -79,6 +79,21 @@ def test_decide_skips_a_top_row_with_no_hours_for_the_slots_it_has():
     off = NP.decide([_row("ngc1055", 0), _row("m33", 5)], [])
     assert off["best"] == "ngc1055" and off["will_image"] is False
 
+def test_decide_is_not_vetoed_by_a_short_monitor_slot_ranked_higher():
+    # 2026-11-28: the forecast cleared from 23:00; the slot planner placed
+    # NGC 2371 00:00-04:00 and Wolf 359's parallax visit 04:00-05:00. Wolf 359
+    # (priority 50, one good hour) ranked above NGC 2371 (priority 5, five)
+    # and the verdict, taken from the first placed row, called the night off.
+    slots = [_slot("ngc2371", 5, 9, 4), _slot("wolf359", 9, 10, 1)]
+    rows = [_row("ngc1055", 0), _row("wolf359", 1), _row("ross248", 0), _row("ngc2371", 5), _row("ic405", 4)]
+    on = NP.decide(rows, slots)
+    assert on["best"] == "ngc2371" and on["good_hours"] == 5 and on["will_image"] is True
+    assert [s["dso"] for s in on["slots"]] == ["ngc2371", "wolf359"]
+    # Only the monitor placed: its one hour is still too few.
+    off = NP.decide(rows, [_slot("wolf359", 9, 10, 1)])
+    assert off["best"] == "wolf359" and off["will_image"] is False
+
+
 def _sched(dso="ngc7320", will=True, slots=RECORD):
     return {"state": "WAITING_FOR_PRE_SUNSET", "dso": dso, "will image tonight": will, "slots": slots}
 
