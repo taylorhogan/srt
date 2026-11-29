@@ -6,7 +6,7 @@ class PublicConfig():
 
         },
         "version": {
-            "date": "2026.11.28.1"
+            "date": "2026.11.29.1"
         },
 
         "logger": {
@@ -663,7 +663,12 @@ class PublicConfig():
                     # probe of the SMB port; DOWN after down_after consecutive
                     # misses (a one-minute blip is not a chat line), UP on the
                     # first answer. Transitions in local/seestar_watch.jsonl.
-                    "watch_port": 445, "down_after": 2, "probe_timeout_s": 3.0},
+                    # ip: the router's reservation for it (2026-11-29); when the
+                    # mDNS name fails to resolve the probe tries this address, so
+                    # a name-service hiccup is a blip and only a dead address is
+                    # a drop. Empty = name only.
+                    "watch_port": 445, "down_after": 2, "probe_timeout_s": 3.0,
+                    "ip": "192.168.87.250"},
         "conductor": {
             "shadow_enabled": True,
             "port": 8096,

@@ -8,8 +8,10 @@ drops. Spark cron, every minute:
 
 One probe a minute: resolve ``cfg["seestar"]["host"]`` (seestar.local) and
 open a TCP connection to its SMB port (``watch_port``, 445; the share the
-pull script reads). Up is "the port answered"; a name that does not resolve
-or a port that does not answer is a miss. The device is declared DOWN after
+pull script reads). Up is "the port answered". A name that does not resolve
+falls back to the router's reservation for the device (``ip``, 2026-11-29)
+when one is configured, so a name-service hiccup is not a miss; a port that
+does not answer is. The device is declared DOWN after
 ``down_after`` (2) consecutive misses, so a one-minute blip is a note in the
 log and not a chat line, and UP again on the first answer. Every change is
 appended to ``local/seestar_watch.jsonl`` with the time, the address and
@@ -41,23 +43,31 @@ from configs import config  # noqa: E402
 
 STATE = Path(_root) / "local" / "seestar_watch.json"
 LOG = Path(_root) / "local" / "seestar_watch.jsonl"
-DEFAULTS = {"host": "seestar.local", "watch_port": 445, "down_after": 2, "probe_timeout_s": 3.0}
+DEFAULTS = {"host": "seestar.local", "watch_port": 445, "down_after": 2, "probe_timeout_s": 3.0, "ip": ""}
 
 
 # ------------------------------------------------------------------ the probe
 
-def probe(host: str, port: int, timeout_s: float = 3.0) -> dict:
-    """{"ok": bool, "ip": str|None, "why": str}. Never raises."""
+def probe(host: str, port: int, timeout_s: float = 3.0, fallback_ip: str = "") -> dict:
+    """{"ok": bool, "ip": str|None, "why": str}. Never raises.
+
+    The name is tried first; when it does not resolve and ``fallback_ip`` (the
+    router's reservation, 2026-11-29) is given, the address is probed instead,
+    so an mDNS hiccup on a device that is up reads as up. ``why`` says which
+    path answered or failed."""
+    note = ""
     try:
         ip = socket.gethostbyname(host)
     except OSError as exc:
-        return {"ok": False, "ip": None, "why": "name %s does not resolve (%s)" % (host, exc)}
+        if not fallback_ip:
+            return {"ok": False, "ip": None, "why": "name %s does not resolve (%s)" % (host, exc)}
+        ip, note = fallback_ip, "name %s did not resolve, tried %s: " % (host, fallback_ip)
     try:
         with socket.create_connection((ip, int(port)), timeout=timeout_s):
             pass
     except OSError as exc:
-        return {"ok": False, "ip": ip, "why": "%s:%s not answering (%s)" % (ip, port, exc)}
-    return {"ok": True, "ip": ip, "why": ""}
+        return {"ok": False, "ip": ip, "why": note + "%s:%s not answering (%s)" % (ip, port, exc)}
+    return {"ok": True, "ip": ip, "why": note.rstrip(": ") if note else ""}
 
 
 # --------------------------------------------------------------- the decision
@@ -228,7 +238,8 @@ def main(argv=None) -> int:
     if args.report is not None:
         print(report(read_log(), load_state(), now, args.report))
         return 0
-    res = probe(scfg["host"], scfg["watch_port"], float(scfg.get("probe_timeout_s", 3.0)))
+    res = probe(scfg["host"], scfg["watch_port"], float(scfg.get("probe_timeout_s", 3.0)),
+                str(scfg.get("ip") or ""))
     if args.dry_run:
         print("%s: %s%s" % (now.isoformat(timespec="seconds"), "UP" if res["ok"] else "MISS",
                             (" at " + res["ip"]) if res["ip"] else "", ), res["why"] or "")

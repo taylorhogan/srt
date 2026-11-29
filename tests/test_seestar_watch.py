@@ -99,3 +99,45 @@ def test_state_and_log_round_trip(tmp_path):
 def test_probe_reports_an_unresolvable_name():
     res = sw.probe("no-such-host.invalid", 445, 0.5)
     assert res["ok"] is False and res["ip"] is None and "does not resolve" in res["why"]
+
+
+def test_probe_falls_back_to_the_pinned_address_when_the_name_fails(monkeypatch):
+    calls = []
+
+    def no_name(host):
+        raise OSError("no such host")
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def connect(addr, timeout=None):
+        calls.append(addr)
+        return FakeConn()
+
+    monkeypatch.setattr(sw.socket, "gethostbyname", no_name)
+    monkeypatch.setattr(sw.socket, "create_connection", connect)
+    res = sw.probe("seestar.local", 445, 0.5, fallback_ip="192.168.87.250")
+    assert res["ok"] is True and res["ip"] == "192.168.87.250" and calls == [("192.168.87.250", 445)]
+    assert "did not resolve" in res["why"]
+    # no reservation configured: the old verdict
+    res2 = sw.probe("seestar.local", 445, 0.5)
+    assert res2["ok"] is False and res2["ip"] is None and "does not resolve" in res2["why"]
+
+
+def test_probe_dead_address_after_name_failure_is_a_miss(monkeypatch):
+    def no_name(host):
+        raise OSError("no such host")
+
+    def refuse(addr, timeout=None):
+        raise OSError("refused")
+
+    monkeypatch.setattr(sw.socket, "gethostbyname", no_name)
+    monkeypatch.setattr(sw.socket, "create_connection", refuse)
+    res = sw.probe("seestar.local", 445, 0.5, fallback_ip="192.168.87.250")
+    assert res["ok"] is False and res["ip"] == "192.168.87.250"
+    assert "did not resolve" in res["why"] and "not answering" in res["why"]
+
