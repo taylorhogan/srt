@@ -91,7 +91,7 @@ cap and the entry's exposure. The filter advisor, auto-stop, the registry, the a
 the target board and the convergence refresh all read `parallax` as they read
 `lightcurve`: a monitor, judged only by its own record.
 
-**Cost.** About 40 frames of 10 s (Ross 248) and 30 of 15 s (Wolf 359) a night, 120 MB
+**Cost.** About 40 frames of 10 s (Ross 248) and 15 of 60 s (Wolf 359; 15 s until 2026-12-01, when its first night passed only 10 references in the thin field and the star peaked at 300 ADU) a night, 120 MB
 each: 8-9 GB a clear night for the two, roughly half a terabyte over the year. Raw
 lights are never pruned; the disk floors on both machines stand.
 

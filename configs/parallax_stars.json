@@ -20,10 +20,10 @@
       "chosen": true,
       "gaia": {"source_id": "3864972938605115520", "ra": 164.103190, "dec": 7.002727, "parallax": 415.179, "parallax_error": 0.068,
                "pmra": -3866.3, "pmdec": -2699.2, "g": 11.04, "bp_rp": 4.18, "ruwe": 0.84},
-      "plan": {"filters": {"R": 1}, "exposure_s": {"R": 15}, "max_hours": 0.25, "priority": 50},
+      "plan": {"filters": {"R": 1}, "exposure_s": {"R": 60}, "max_hours": 0.25, "priority": 50},
       "refs": "wolf359",
       "season": "mornings from November, evenings by March, gone in May; the parallax factor peaks late November (dawn) and late May (dusk)",
-      "why": "The largest parallax this site can reach (7.9 light years, the fifth nearest system) and 4.7 arcseconds a year of proper motion, 18 pixels. Transits 55 degrees up in the south, above the low southern tree line. A thin field (126 Gaia stars to G 17.5 within 15'), so the plate uses second order only when it can."
+      "why": "The largest parallax this site can reach (7.9 light years, the fifth nearest system) and 4.7 arcseconds a year of proper motion, 18 pixels. Transits 55 degrees up in the south, above the low southern tree line. A thin field (126 Gaia stars to G 17.5 within 15'), so the plate uses second order only when it can. 60 s since 2026-12-01 (owner): the first night's 15 s frames passed only 10 references and the star peaked at 300 ADU, so four times the light buys references and leaves 100x headroom."
     },
     {
       "key": "barnard",

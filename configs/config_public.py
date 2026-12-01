@@ -6,7 +6,7 @@ class PublicConfig():
 
         },
         "version": {
-            "date": "2026.11.29.1"
+            "date": "2026.12.1.1"
         },
 
         "logger": {
