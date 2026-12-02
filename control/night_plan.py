@@ -515,7 +515,8 @@ def refresh_queue() -> None:
     except Exception:
         _logger.exception("auto-stop (live) failed; the queue stands")
     try:
-        # A converged target already in the site's gallery is completed.
+        # A waiting or converged target already in the site's gallery is
+        # completed (converged only until 2026-12-02; see auto_stop.published).
         from configs import config
         from control import auto_stop
         cfg = config.data()
@@ -523,7 +524,7 @@ def refresh_queue() -> None:
                             cfg["location"]["instructions"])
         with open(path, encoding="utf-8") as f:
             rows = json.load(f)
-        if any(r.get("status") == auto_stop.CONVERGED for r in rows):
+        if any(r.get("status") in auto_stop.PUBLISHED_STATUSES and not auto_stop.is_monitor(r) for r in rows):
             for dso, entry in auto_stop.published(rows, auto_stop.site_articles()):
                 if instructions.set_status_db(dso, auto_stop.COMPLETED,
                                               why="on the site (gallery entry %s)" % entry, who="auto_stop"):

@@ -2008,11 +2008,33 @@ def dbd_cmd(words: list[str], account: str) -> None:
 
 
 def dbc_cmd(words: list[str], account: str) -> None:
-    """Mark an imaging queue entry as completed by ID. Command: ``dbc <id>``"""
+    """Mark an imaging queue entry as completed by ID. Command: ``dbc <id>``
+
+    Since 2026-12-02 the completion is journaled like the other queue
+    commands and replans tonight when the target is in the noon plan
+    (`_replan_after_change`): NGC 1055 was published on 12-01 and the next
+    noon still gave it two hours, and a `dbc` alone would have left the plan
+    record and the sequence pointing at it until the sunset check."""
     logger = logging.getLogger(__name__)
     logger.info("db_cmd %s", words)
+    if len(words) < 3:
+        social_server.post_social_message("Usage: dbc <id>  (the id column of `db`)")
+        return
+    row = instructions.row_for_hash(words[2])
     instructions.set_completed_instruction_db(words[2])
     instructions.create_instructions_table()
+    if not row or not row.get("dso"):
+        social_server.post_social_message(f"dbc {words[2]}: no queue row carries that id")
+        return
+    dso = row["dso"]
+    try:
+        from iris import client as conductor
+        conductor.post_event("QUEUE_FIELD", "operator",
+                             {"dso": dso, "field": "status", "value": "completed", "by": account}, kind="note")
+    except Exception:
+        _logger.exception("dbc: journal note failed")
+    social_server.post_social_message(f"{dso}: completed (`reopen {dso}` would put it back to waiting)")
+    _replan_after_change(dso, "dbc")
 
 
 def reopen_cmd(words: list[str], account: str) -> None:

@@ -286,12 +286,24 @@ SITE_URL = "https://irisscience.org/"
 COMPLETED = "completed"
 
 
+PUBLISHED_STATUSES = ("waiting", CONVERGED)   # rows a gallery entry retires (`held` is the owner's hand)
+
+
 def published(rows: list, articles: list) -> list:
-    """[(dso, gallery entry id)] of converged rows the gallery shows. Pure."""
+    """[(dso, gallery entry id)] of the waiting or converged rows the gallery
+    shows; a monitor never (its record, not a picture, is the product). Pure.
+
+    Written 2026-11-04 for converged rows only (IC 410 and Melotte 15 sat
+    converged after a hand publish). Since 2026-12-02 a `waiting` row counts
+    too, the owner's rule: NGC 1055 went up on 12-01 while the advisor still
+    wanted sharper L (9 of 41 frames under the plume-widened bar), auto-stop
+    never called it converged, and the next noon planned two more hours on
+    it. A picture on the site is the end of a target, whatever the curve
+    says; `reopen` is the way back."""
     from scripts import astro_output as ao
     out = []
     for r in rows:
-        if r.get("status") != CONVERGED or not r.get("dso"):
+        if r.get("status") not in PUBLISHED_STATUSES or not r.get("dso") or is_monitor(r):
             continue
         m = ao.site_match(r["dso"], [], articles)
         if m and m[1] in ("id", "title", "image"):

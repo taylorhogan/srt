@@ -53,6 +53,20 @@ def set_completed_instruction_db(hash_value):
         f.writelines(json.dumps(instructions, indent=4))
 
 
+def row_for_hash(hash_value):
+    """The queue row whose `hash` (the id the `db` table shows) is *hash_value*,
+    or None. `dbc` needs the row's name to replan tonight (2026-12-02)."""
+    try:
+        with open(_INSTRUCTIONS_PATH, 'r') as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return None
+    for row in rows:
+        if str(row.get("hash")) == str(hash_value):
+            return row
+    return None
+
+
 def remove_hash():
     with open(_INSTRUCTIONS_PATH, 'r') as f:
         instructions = json.load(f)

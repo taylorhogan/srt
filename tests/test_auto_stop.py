@@ -238,19 +238,28 @@ def test_is_finished_needs_both_verdicts_or_the_cap(monkeypatch):
     assert look("both") is True and look("curve") is False
 
 
-def test_a_converged_target_in_the_gallery_is_published():
+def test_a_target_in_the_gallery_is_published():
     """Owner 2026-11-04: IC 410 and Melotte 15 stayed converged after their
     hand publish. Only the entry's own id/title/picture counts, never a
-    mention in another write-up, and only converged rows are touched."""
+    mention in another write-up. Owner 2026-12-02: a WAITING row on the site
+    is done too (NGC 1055 went up on 12-01 and the next noon planned two more
+    hours on it); a monitor and a held row are left alone."""
     from control import auto_stop
     arts = [{"id": "ic410", "title": "IC410 - The Tadpoles Nebula", "image": "ic410.jpg", "text": ""},
             {"id": "stephans-quintet", "title": "HCG92 - Stephan's Quintet", "image": "q.jpg",
-             "text": "NGC 7320 sits in front of the group"}]
+             "text": "NGC 7320 sits in front of the group"},
+            {"id": "ngc1055", "title": "NGC1055 - Edge-on Spiral in Cetus", "image": "ngc1055.jpg", "text": ""},
+            {"id": "hubblev1", "title": "Hubble's V1", "image": "hubblev1.jpg", "text": ""},
+            {"id": "m1", "title": "M1 - The Crab", "image": "m1.jpg", "text": ""}]
     rows = [{"dso": "ic410", "status": "converged"},
             {"dso": "ngc7320", "status": "converged"},     # named in the text only
-            {"dso": "hcg92", "status": "waiting"},         # on the site but still being imaged
+            {"dso": "hcg92", "status": "waiting"},         # on the site by title: done
+            {"dso": "ngc1055", "status": "waiting"},       # on the site by id: done
+            {"dso": "hubblev1", "status": "waiting", "lightcurve": True},   # a monitor: never
+            {"dso": "m1", "status": "held"},               # the owner's hand: left alone
             {"dso": "melotte15", "status": "converged"}]   # not on the site
-    assert auto_stop.published(rows, arts) == [("ic410", "ic410")]
+    assert auto_stop.published(rows, arts) == [("ic410", "ic410"), ("hcg92", "stephans-quintet"),
+                                               ("ngc1055", "ngc1055")]
 
 
 def test_a_filter_the_advisor_sat_out_does_not_hold_the_curve_verdict():

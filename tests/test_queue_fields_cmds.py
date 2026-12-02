@@ -149,3 +149,28 @@ def test_type_on_tonights_target_requests_a_replan(world, monkeypatch):
     plan["sunset"] = None
     suc.type_cmd(["", "type", "ic410", "nebula"], "taylor")
     assert asked == ["chat:type"] and "narrowband" in posted[-1]
+
+
+def test_dbc_journals_and_replans_tonight(world, monkeypatch):
+    """2026-12-02: NGC 1055 was on the site and in the noon plan; `dbc` alone left
+    the plan record and the sequence on it until the sunset check."""
+    suc, p, posted, notes = world
+    p.write_text(json.dumps([{"dso": "ngc1055", "status": "waiting", "hash": "17"},
+                             {"dso": "ross248", "status": "waiting", "hash": "18", "parallax": True}]))
+    import iris.client as client
+    asked = []
+    plan = {"noon": _rec("noon", ["ross248", "ngc1055"]), "sunset": None, "state": "ARMED"}
+    monkeypatch.setattr(client, "drives_checks", lambda: True)
+    monkeypatch.setattr(client, "get_plan", lambda *a, **k: plan)
+    monkeypatch.setattr(client, "request_replan", lambda source="chat": asked.append(source) or {"accepted": True})
+    suc.dbc_cmd(["", "dbc", "17"], "taylor")
+    assert _rows(p)["ngc1055"]["status"] == "completed"
+    assert notes[-1] == ("QUEUE_FIELD", {"dso": "ngc1055", "field": "status", "value": "completed", "by": "taylor"})
+    assert asked == ["chat:dbc"]
+    assert any("ngc1055: completed" in m for m in posted) and "Replanning:" in posted[-1]
+    # an id nobody carries: nothing written, nothing replanned, and it says so
+    suc.dbc_cmd(["", "dbc", "99"], "taylor")
+    assert "no queue row carries that id" in posted[-1] and asked == ["chat:dbc"]
+    assert _rows(p)["ross248"]["status"] == "waiting"
+    suc.dbc_cmd(["", "dbc"], "taylor")
+    assert posted[-1].startswith("Usage: dbc")

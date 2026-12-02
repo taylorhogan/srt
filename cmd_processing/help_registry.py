@@ -572,7 +572,7 @@ HELP: dict[str, dict] = {
     },
     "dbc": {
         "category": "super",
-        "summary": "Mark an imaging queue entry as completed by ID.",
+        "summary": "Mark an imaging queue entry as completed by ID; replans tonight if it is in the plan.",
         "usage": ["dbc <id>"],
         "examples": ["dbc 17"],
     },

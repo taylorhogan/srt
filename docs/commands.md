@@ -72,7 +72,7 @@ Restricted to super users. These control observatory hardware and the imaging pi
 |---------|-------------|---------|
 | `dbr` | Rehash the imaging queue and regenerate the instructions table | `dbr` |
 | `dbd <id>` | Delete an entry from the imaging queue by ID | `dbd 17` |
-| `dbc <id>` | Mark an imaging queue entry as completed | `dbc 17` |
+| `dbc <id>` | Mark an imaging queue entry as completed; replans tonight if the target is in the noon plan | `dbc 17` |
 | `hold <dso> [off]` | Hold a target out of the planning (status `held`), or release it | `hold ngc7790` |
 | `moon <dso> any\|avoid\|dark\|clear` | The target's moon rule | `moon ic410 any` |
 | `maxhours <dso> N\|clear` | Cap a target to a short block a night | `maxhours hubblev1 1` |
