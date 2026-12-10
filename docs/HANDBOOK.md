@@ -52,6 +52,7 @@ is one push. Priority 0 is a notice.
 | `Iris is still in <hold> since ...` (1, daily at noon) | The hold is still there; no plan was made. | The hold's row above. |
 | `Iris noon watch FAILED` (1) | The noon check never finished, or the chat is not answering. | On the PC, restart start_srt (section 6). |
 | `Iris morning watch` (1) | The Spark's morning run is missing, skipped or failed. | On the Spark, `tail /tmp/morning_trigger.log`; run `scripts/morning_trigger.py` by hand. |
+| `Iris: start_srt exited with code N on <host> ...` (1) | The launcher itself died (2026-12-10: at boot, on an import, after the environment lost its packages). No chat, no scheduler, no conductor: nothing runs and nothing else will tell you. The push names the failed import when that is the cause. | Section 6. |
 | `<child> exited (code); relaunching` (1) | start_srt restarted a dead scheduler or conductor. | Nothing. Twice a day: read iris.log. |
 | `... give up` (2) | A process crashed five times in ten minutes. | Restart start_srt (section 6) after reading the log. |
 | `Iris: the sunset plan dropped <dso> (noon had ...; now ...)` (0) | The fresher forecast at the sunset check took a target the noon plan had. The night runs the new plan. | Nothing, unless you want the dropped one anyway: then `hold` the others before sunset next time, or image by hand. |
@@ -129,8 +130,10 @@ card names it) still objected to: read those before `approve`. A card marked "fa
   the roof closed. The conductor enforces both for software; you are the
   only guard for your own hands.
 - **Cold start of the PC:** scripts/start_srt.bat (the logon task) fetches
-  the release branch, waits for Pegasus Unity, and starts start_srt, which
-  runs the chat, the scheduler and the conductor and relaunches any that die.
+  the release branch, waits for Pegasus Unity, and starts start_srt with the
+  checkout's own `.venv\Scripts\python.exe`; start_srt runs the chat, the
+  scheduler and the conductor and relaunches any that die. The batch file
+  ends with start_srt's exit code and pushes when it is not a clean stop.
 - **Rolling back:** `git push origin <good sha>:release` from any clone, then
   `update` in the chat. CI fast-forwards release only when the tests pass,
   so release is always a commit that was green.
@@ -143,6 +146,27 @@ card names it) still objected to: read those before `approve`. A card marked "fa
 Every report goes out through the chat, so a dead chat is silent. The 12:30
 and 10:00 watchdogs push directly. On the PC: Task Manager, end `python`
 processes of start_srt, run scripts/start_srt.bat. Then `status` in the chat.
+Ending start_srt in Task Manager counts as a death, so expect the push below
+once; Ctrl+C in its window does not.
+
+**When start_srt itself dies** (`Iris: start_srt exited with code N`), the
+push carries the cause when it is an import, and local/start_srt_boot.log on
+the PC has the whole traceback. A missing or refused package is the
+environment, not the code. In the checkout on the PC:
+
+```
+uv pip install -r requirements.txt
+.venv\Scripts\python.exe -c "from scripts import boot_alert; print(boot_alert.probe())"
+scripts\start_srt.bat
+```
+
+The second line prints `(True, '')` when the launcher's imports load. If
+`.venv` is gone altogether, `uv venv --python 3.13` first. Never use
+`uv run` in this checkout: it syncs `.venv` to uv.lock, which holds a quarter
+of what requirements.txt installs, and on 2026-12-10 it rebuilt the
+environment at boot and the day's noon plan never ran. requirements.txt is
+the list; CI resolves it for the PC on every push, so a pin that cannot be
+installed turns the build red.
 
 ## 7. The flags that change behaviour (configs/config_public.py)
 

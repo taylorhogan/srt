@@ -78,7 +78,9 @@ granted in GitHub by the owner now, not later.
 **Restoring from the backup.** OneDrive IrisBackup holds daily zips of
 local/ minus the bulk captures. After a disk loss: clone the repo, restore
 config_private.py from the password manager, unzip the newest backup into
-local/, run scripts/start_srt.bat. The sky solution and the parked-scope
+local/, build the environment in the checkout (`uv venv --python 3.13`, then
+`uv pip install -r requirements.txt`; start_srt.bat refuses to start without
+`.venv` and never builds it), run scripts/start_srt.bat. The sky solution and the parked-scope
 reference are in the zip; without them the roof will not move until they
 are re-recorded.
 

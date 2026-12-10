@@ -29,6 +29,19 @@ jobs:
       # edit that forgets to regenerate them fails here, so the docs cannot
       # drift from the machine.
       - run: python scripts/gen_state_diagrams.py --check
+      # requirements.txt is what rebuilds the observatory PC, and nothing above
+      # installs it: from 2026-11-05 to 2026-12-10 it could not be resolved at
+      # all (a pin older than a new package's floor, a package capping numpy
+      # below any version with a Python 3.13 wheel) and nobody knew until the
+      # PC lost its environment and needed it. Resolve it for that machine,
+      # wheels only, because the PC has no compiler (astroplan ships no wheel
+      # and is pure Python). Nothing is installed.
+      - run: pip install uv
+      - run: >-
+          uv pip compile requirements.txt --python-version 3.13
+          --python-platform x86_64-pc-windows-msvc
+          --only-binary :all: --no-binary astroplan
+          -q -o /tmp/requirements_resolved.txt
       # A red main holds `release` back silently: from 2026-09-10 to 09-13
       # nobody noticed for three days. Say so on the phone. Needs the
       # PUSHOVER_TOKEN and PUSHOVER_USER repository secrets (Settings ->

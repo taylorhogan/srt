@@ -68,7 +68,9 @@ IrisSkyMonitor (every 5 min), IrisLiveSkymap, IrisLiveWatchdog (every
 15 min), IrisForecastLog (hourly), IrisCIWatch (every 5 min),
 IrisSkysolveAuto, IrisShadowReport, IrisMachineSnapshot (the
 `iris-machine` repo's `snapshot.bat`) and "start iris server"
-(`start_srt.bat`). There is no IrisAllSkyMonitor task, although
+(`start_srt.bat`; since 2026-12-10 its Last Result is start_srt's own exit
+code, 0 only for a clean stop, and a non-zero one has already pushed through
+`scripts/boot_alert.py`). There is no IrisAllSkyMonitor task, although
 `scripts/allsky_monitor.bat` exists (checked 2026-10-30).
 Spark cron: `morning_trigger.py` 20:00 (sleeps to the plan's last slot end + 85 min, 06:30 with no plan), `sync_state_to_spark.bsh` 11:40,
 `morning_watch.py` 10:00.
