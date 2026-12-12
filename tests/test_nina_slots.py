@@ -823,3 +823,37 @@ def test_simulated_timeline_ends_a_slot_when_its_target_sets_behind_the_trees():
     # No set_fn: the clock ends, as before.
     tl = g.simulate_timeline(slots, ends, [None, None], datetime(2026, 11, 16, 20, 41), lambda sl, after: after)
     assert tl[0][1] == ends[0]
+
+
+def test_a_gap_park_gets_a_roof_check_before_its_unpark(tmp_path, monkeypatch):
+    """2026-12-12: the unpark after a gap park is N.I.N.A's own instruction and
+    asked nobody about the roof. The check sits immediately before it and
+    aborts the sequence when it fails."""
+    tpl = tmp_path / "t.json"; tpl.write_text(json.dumps(_template()))
+    out = tmp_path / "out.json"
+    g.generate_slots_sequence(tpl, _slots(120, monkeypatch), out, lint_scripts=False,
+                              roof_check_script="C:\\x\\handover_roof_check.bat")
+    seq = json.loads(out.read_text())
+    area = g._find_target_area(seq)
+    dso = [i for i in g._items_of(area) if g._short_type(i) == "DeepSkyObjectContainer"][1]
+    setup = next(i for i in g._items_of(dso) if g._short_type(i) == "SequentialContainer")
+    items = g._items_of(setup)
+    kinds = [g._short_type(i) for i in items]
+    at = kinds.index("UnparkScope")
+    check = items[at - 1]
+    assert g._short_type(check) == "ExternalScript", kinds
+    assert check["Script"] == '"C:\\x\\handover_roof_check.bat" 2'
+    assert check["ErrorBehavior"] == g.ABORT_ON_ERROR == 2
+    assert check["Parent"] == {"$ref": setup["$id"]}
+    assert kinds.index("ParkScope") == 0
+    # no script given, no check: the sequence is what it was
+    assert "ExternalScript" not in _setup_items(_generate(tmp_path, _slots(120, monkeypatch)), 1)
+
+
+def test_no_gap_park_no_roof_check(tmp_path, monkeypatch):
+    tpl = tmp_path / "t.json"; tpl.write_text(json.dumps(_template()))
+    out = tmp_path / "out.json"
+    g.generate_slots_sequence(tpl, _slots(5, monkeypatch), out, lint_scripts=False,
+                              roof_check_script="C:\\x\\handover_roof_check.bat")
+    kinds = _setup_items(out, 1)
+    assert "UnparkScope" not in kinds and "ExternalScript" not in kinds, kinds

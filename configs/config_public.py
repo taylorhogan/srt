@@ -328,6 +328,18 @@ class PublicConfig():
             # every generation. Centres the autofocus sweep and is what
             # N.I.N.A restores when a run fails. False = sequences as before.
             "focus_seed": True,
+            # A roof check before the unpark that ends a gap park (2026-12-12,
+            # end_points/handover_roof_check.py). The unpark is N.I.N.A's own
+            # instruction and asked nobody; the roof was last confirmed open
+            # before the sequence launched. The check is a fresh vision read
+            # and the conductor's answer, tried `tries` times `retry_s` apart
+            # (a camera that misses one read is not a closed roof). When none
+            # confirms the roof open the unpark never runs: `on_fail` "stop"
+            # runs the emergency stop (N.I.N.A killed, roof closed on its own
+            # rules, the ESTOP hold until resolve!), "abort" only aborts the
+            # sequence and rings, leaving the roof where it is.
+            "handover_roof_check": {"enabled": True, "tries": 3, "retry_s": 180,
+                                    "on_fail": "stop"},
             # The flat panel's ASCOM driver (ProgID), for the panel-off step after
             # every flats run, the morning check's reading and the `panel` command
             # (hardware_control.flat_panel). N.I.N.A's profile names the same driver.

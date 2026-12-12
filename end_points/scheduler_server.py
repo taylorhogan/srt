@@ -565,8 +565,14 @@ def _generate_nina_slots_sequence(slots, plan_filters: bool = False):
     template_path = Path(os.path.join(_PROJECT_ROOT, CFG["nina"]["sequence_input"]))
     output_path = Path(CFG["nina"]["sequence_output"])
     state_script = os.path.join(_PROJECT_ROOT, "scripts", "set_imaging_state.bat")
+    # A roof check before the unpark of a gap park (2026-12-12): the unpark is
+    # N.I.N.A's own and asked nobody. cfg["nina"]["handover_roof_check"].
+    roof_check = None
+    if (CFG["nina"].get("handover_roof_check") or {}).get("enabled", False):
+        roof_check = os.path.join(_PROJECT_ROOT, "scripts", "handover_roof_check.bat")
     plans = nina_sequence_gen.generate_slots_sequence(template_path, specs, output_path,
-                                                      state_script=state_script)
+                                                      state_script=state_script,
+                                                      roof_check_script=roof_check)
     LOGGER.info("Generated %d-slot Nina sequence: %s", len(slots),
                 "; ".join("%s %s" % (s.name, p) for s, p in zip(slots, plans)))
     _save_timeline(nina_sequence_gen.LAST_TIMELINE)

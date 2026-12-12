@@ -1094,8 +1094,23 @@ def horizon_set(name: str, ra_hours: float, dec_degrees: float, after):
         return None
 
 
-def park_across_gap(setup: dict, next_id: list) -> bool:
+# N.I.N.A's InstructionErrorBehavior (NINA.Sequencer/Utility, read from the
+# source 2026-12-12): ContinueOnError 0, SkipInstructionSetOnError 1,
+# AbortOnError 2, SkipToSequenceEndInstructions 3.
+ABORT_ON_ERROR = 2
+
+
+def park_across_gap(setup: dict, next_id: list, roof_check: Optional[dict] = None) -> bool:
     """Park before this slot's wait and unpark after it. True when inserted.
+
+    *roof_check* (2026-12-12) is an ExternalScript item that goes immediately
+    before the unpark: scripts/handover_roof_check.bat, a fresh vision read
+    and the conductor's word that the roof is open. The unpark is N.I.N.A's
+    own instruction and asked nobody: the roof was confirmed open before the
+    sequence launched, hours earlier, and a roof closed during the gap would
+    have met a slewing scope. The item aborts the sequence when the script
+    fails (ExternalScript throws on a non-zero exit code), so the unpark
+    cannot follow a check that did not pass.
 
     The park goes FIRST, so it happens the moment the previous slot's hard end
     fires, and the unpark immediately before the first thing that needs the
@@ -1114,6 +1129,11 @@ def park_across_gap(setup: dict, next_id: list) -> bool:
     if at is None:
         return False
     items.insert(at, _simple_item(UNPARK_TYPE, pid, next_id))
+    if roof_check is not None:
+        roof_check["Parent"] = {"$ref": pid}
+        roof_check["ErrorBehavior"] = ABORT_ON_ERROR
+        roof_check["Attempts"] = 1
+        items.insert(at, roof_check)
     items.insert(0, _simple_item(PARK_TYPE, pid, next_id))
     return True
 
@@ -1699,7 +1719,8 @@ LAST_TIMELINE: list = []
 
 def generate_slots_sequence(template_path: Path, slots: list, output_path: Path,
                             state_script: Optional[str] = None,
-                            lint_scripts: bool = True) -> list:
+                            lint_scripts: bool = True,
+                            roof_check_script: Optional[str] = None) -> list:
     """Write a sequence with one target container per slot.
 
     *slots* is a list of dicts: ``name, ra_hours, dec_degrees, seconds, start,
@@ -1716,6 +1737,9 @@ def generate_slots_sequence(template_path: Path, slots: list, output_path: Path,
     previous slot ends and IN_MAIN as this one begins imaging. That is the
     hand-over signal the conductor's shadow turns into NINA_SLOT_DONE /
     SLOT_STARTED, and it costs the run nothing.
+
+    *roof_check_script* (scripts/handover_roof_check.bat) puts a roof check
+    before the unpark of every gap park (park_across_gap).
 
     Returns the per-slot filter plans, in slot order.
     """
@@ -1815,7 +1839,11 @@ def generate_slots_sequence(template_path: Path, slots: list, output_path: Path,
             timeline = simulate_timeline(slots[:k + 1], ends, caps, dusk, rise_of, set_of)
             gap_s = timeline[k][2]
             if gap_s >= GAP_PARK_MIN_S:
-                if setup is not None and park_across_gap(setup, next_id):
+                check = None
+                if roof_check_script and script_proto is not None:
+                    check = _script_item(script_proto, '"%s" %d' % (roof_check_script, k + 1),
+                                         setup.get("$id") if setup else None, next_id)
+                if setup is not None and park_across_gap(setup, next_id, check):
                     logging.getLogger(__name__).info(
                         "Slot %d (%s): parking across a %.0f-minute gap (%s to %s)",
                         k + 1, slot["name"], gap_s / 60.0,
