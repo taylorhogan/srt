@@ -284,3 +284,67 @@ def test_a_failed_confirmation_does_not_hold_the_retry_a_day(store):
     assert store.subscribe("a@example.com", now=1060.0) is None    # sent: held
     store.mail_failed("a@example.com")
     assert store.subscribe("a@example.com", now=1120.0)            # not sent: mails again
+
+
+# --- the page token (2026-12-13: sign-ups posted 2-4 s after the page loaded) --
+
+def test_gate_wants_a_signed_token_of_the_right_age_once():
+    g = s.Gate(key=b"k" * 32, min_age=8, max_age=100)
+    tok = g.issue(now=1000)
+    assert g.check(None, now=1010) == "missing" and g.check("", now=1010) == "missing"
+    assert g.check(tok[:-1] + ("0" if tok[-1] != "0" else "1"), now=1010) == "bad"
+    assert g.check("junk", now=1010) == "bad" and g.check("1.é.x", now=1010) == "bad"
+    assert g.check(tok, now=1003) == "early"
+    assert g.check(tok, now=1101) == "expired"
+    assert g.check(tok, now=1010) == "ok" and g.check(tok, now=1011) == "used"
+    assert s.Gate(key=b"other" * 8).check(tok, now=1010) == "bad"
+    # a spent token is forgotten once it would have expired anyway
+    g.check(g.issue(now=2000), now=2050)
+    assert tok not in g.used
+
+
+def test_http_sign_up_needs_the_page_token(store):
+    mailer, gate = FakeMailer(), s.Gate(min_age=0.2)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), s.make_handler(store, s.RateLimiter(), mailer, gate))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d" % srv.server_address[1]
+    post = lambda d: _call(base + "/api/subscribe", "POST", json.dumps(d).encode(),
+                           {"Content-Type": "application/json"})
+    try:
+        hello = json.loads(_call(base + "/api/hello")[2])
+        assert hello["k"] and hello["wait"] == 0.2
+        # no token, or a forged one: told to reload, nothing stored
+        code, _, body = post({"email": "a@b.co"})
+        assert code == 400 and "Reload" in body
+        assert post({"email": "a@b.co", "k": "1.x.y"})[0] == 400
+        # early: the usual answer, but no row and no mail
+        code, _, body = post({"email": "a@b.co", "k": hello["k"]})
+        assert code == 200 and "Check your inbox" in body
+        assert store.counts() == {} and mailer.sent == []
+        # old enough: mailed; the same token again is refused
+        import time; time.sleep(0.3)
+        assert post({"email": "a@b.co", "k": hello["k"]})[0] == 200 and len(mailer.sent) == 1
+        assert post({"email": "c@b.co", "k": hello["k"]})[0] == 400 and len(mailer.sent) == 1
+    finally:
+        srv.shutdown()
+
+
+def test_over_the_daily_cap_is_not_counted_as_mailed(service):
+    base, store, mailer = service                    # 2 mails a day
+    for i in range(3):
+        _call(base + "/api/subscribe", "POST", json.dumps({"email": "u%d@b.co" % i}).encode(),
+              {"Content-Type": "application/json", "Cf-Connecting-IP": "7.7.7.%d" % i})
+    assert len(mailer.sent) == 2
+    assert {r["email"]: r["confirm_sent_at"] is None for r in store.rows()}["u2@b.co"] is True
+
+
+def test_purge_pending_is_a_dry_run_until_go(store, capsys):
+    store.subscribe("old@b.co", now=1_700_000_000)
+    store.subscribe("new@b.co"); tok = store.subscribe("real@b.co"); store.confirm(tok)
+    db = store.db.execute("PRAGMA database_list").fetchone()[2]
+    assert s.main(["--db", db, "purge-pending", "--since", "2026-01-01"]) == 0
+    out = capsys.readouterr().out
+    assert "new@b.co" in out and "old@b.co" not in out and "1 unconfirmed sign-up(s) would be deleted" in out
+    assert s.Store(db).counts() == {"pending": 2, "confirmed": 1}
+    assert s.main(["--db", db, "purge-pending", "--go"]) == 0
+    assert "deleted 2" in capsys.readouterr().out and s.Store(db).counts() == {"confirmed": 1}

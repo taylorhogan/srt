@@ -6,13 +6,16 @@ scripts/host/install_subscribe.sh), stdlib only, Python 3.12.
 
     iris-subscribe serve                      the HTTP service (systemd), 127.0.0.1:8097
     iris-subscribe count | list               who is on the list
+    iris-subscribe purge-pending [--since YYYY-MM-DD] [--go]
+                                              drop unconfirmed sign-ups (a dry run without --go)
     iris-subscribe seed      < articles.json  mark everything on the site as already sent
     iris-subscribe announce  < articles.json  mail every confirmed subscriber about new ids
          [--dry-run] [--again SLUG] [--only SLUG] [--to EMAIL]
     iris-subscribe test EMAIL                 one announcement-shaped test mail
 
 Caddy proxies /api/* here. Endpoints:
-    POST /api/subscribe      {"email": ..., "hp": ""}   -> confirmation mail (double opt-in)
+    GET  /api/hello          {"k": page token}          the form fetches one when the page loads
+    POST /api/subscribe      {"email": ..., "hp": "", "k": token}  -> confirmation mail (double opt-in)
     GET  /api/confirm?t=     one-shot token            -> confirmed, redirect /#subscribed
     GET  /api/unsubscribe?t= shows a button; the GET changes nothing because mail
                              scanners prefetch links
@@ -24,6 +27,17 @@ the subscribe endpoint has a honeypot field, 5 requests an hour per client IP
 all -- the real risk is being used to send confirmation mails to strangers. The
 answer is always "check your inbox", whether the address is new, known, or over
 a limit, so nothing can be learned about who is subscribed.
+
+The page token (2026-12-13, `Gate`): on 12-12/13 a list-bombing bot entered 44
+strangers' addresses in two days, each from a real browser on a different
+address (42 in 69 posts, a dozen countries), every one 2-4 s after loading the
+page, so the honeypot and the per-IP limit saw nothing. A sign-up now carries a
+signed token the page fetched at load, and it must be at least GATE_MIN_AGE_S
+old, at most GATE_MAX_AGE_S, and unused. The form waits out the minimum by
+itself, so a reader never sees it; a post that arrives early gets the usual
+answer, no row and no mail. No token, or a stale one, is a 400 that says to
+reload. It stops a script that posts and leaves; one that waits gets through,
+and the answer to that is a real challenge (Turnstile) and a CSP that allows it.
 
 Tokens are random (secrets.token_urlsafe) and stored, compared in constant
 time; the confirm token is cleared when used, the unsubscribe token lives as
@@ -61,6 +75,8 @@ RESEND_URL = "https://api.resend.com/emails"
 BATCH = 100
 DAILY_CAP = 100                      # Resend free tier, confirmations included
 PENDING_DAYS = 7
+GATE_MIN_AGE_S = 8                   # the bot's posts came 2-4 s after the page; a reader scrolls and types
+GATE_MAX_AGE_S = 12 * 3600           # a tab left open all day says "reload"
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
@@ -169,6 +185,17 @@ class Store:
     def rows(self) -> list:
         return [dict(r) for r in self.db.execute("SELECT * FROM subscribers ORDER BY created_at")]
 
+    def pending_since(self, since: str = "") -> list:
+        """Unconfirmed sign-ups created on or after *since* (YYYY-MM-DD, UTC), oldest first."""
+        return [dict(r) for r in self.db.execute(
+            "SELECT email, created_at FROM subscribers WHERE status='pending' AND created_at >= ? "
+            "ORDER BY created_at", (since or "",))]
+
+    def drop_pending(self, since: str = "") -> int:
+        cur = self.db.execute("DELETE FROM subscribers WHERE status='pending' AND created_at >= ?", (since or "",))
+        self.db.commit()
+        return cur.rowcount
+
     def purge_pending(self, days: int = PENDING_DAYS, now: float = None) -> int:
         now = now if now is not None else time.time()
         cutoff = datetime.fromtimestamp(now - days * 86400, timezone.utc).isoformat(timespec="seconds")
@@ -228,6 +255,49 @@ class RateLimiter:
             return False
         self.mails.append(now)
         return True
+
+
+# --------------------------------------------------------------------------- page token
+
+class Gate:
+    """A signed, timestamped, one-use token the sign-up form fetches when the
+    page loads. In memory: a restart forgets the key, and a page loaded before
+    it is told to reload."""
+
+    def __init__(self, key: bytes = None, min_age: float = GATE_MIN_AGE_S, max_age: float = GATE_MAX_AGE_S):
+        self.key = key or secrets.token_bytes(32)
+        self.min_age, self.max_age = min_age, max_age
+        self.used = {}                       # token -> the time it stops being valid anyway
+
+    def _sig(self, body: str) -> str:
+        return hmac.new(self.key, body.encode("ascii"), "sha256").hexdigest()[:32]
+
+    def issue(self, now: float = None) -> str:
+        body = "%d.%s" % ((now if now is not None else time.time()) * 1000, secrets.token_urlsafe(9))
+        return body + "." + self._sig(body)
+
+    def check(self, token, now: float = None) -> str:
+        """-> ok / missing / bad / early / expired / used. `ok` spends the token."""
+        now = now if now is not None else time.time()
+        if not token or not isinstance(token, str):
+            return "missing"
+        body, _, sig = token.rpartition(".")
+        if not body or not body.isascii() or not hmac.compare_digest(sig, self._sig(body)):
+            return "bad"
+        stamp = body.split(".")[0]
+        if not stamp.isdigit():
+            return "bad"
+        age = now - int(stamp) / 1000.0
+        if age < self.min_age:
+            return "early"
+        if age > self.max_age:
+            return "expired"
+        for k in [k for k, until in self.used.items() if until < now]:
+            del self.used[k]
+        if token in self.used:
+            return "used"
+        self.used[token] = now - age + self.max_age
+        return "ok"
 
 
 # --------------------------------------------------------------------------- mail
@@ -376,7 +446,7 @@ PAGE = ('<!doctype html><meta charset="utf-8"><meta name="viewport" content="wid
         'background:#0b0d17;color:#e0e6ed;max-width:36em;margin:4em auto;padding:0 1em">%s</body>')
 
 
-def make_handler(store: Store, limiter: RateLimiter, mailer):
+def make_handler(store: Store, limiter: RateLimiter, mailer, gate: Gate = None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "iris-subscribe/1"
 
@@ -425,6 +495,8 @@ def make_handler(store: Store, limiter: RateLimiter, mailer):
                 return self._send(200, (PAGE % form).encode(), "text/html")
             if path == "/api/health":
                 return self._json(200, {"ok": True})
+            if path == "/api/hello":
+                return self._json(200, {"k": gate.issue() if gate else "", "wait": gate.min_age if gate else 0})
             self._json(404, {"error": "not found"})
 
         def do_POST(self):
@@ -444,6 +516,13 @@ def make_handler(store: Store, limiter: RateLimiter, mailer):
                     return self._json(400, {"error": "that does not look like an email address"})
                 ip = self.headers.get("Cf-Connecting-IP") or self.client_address[0]
                 answer = {"ok": True, "message": "Check your inbox for a confirmation email."}
+                verdict = gate.check(data.get("k")) if gate else "ok"
+                if verdict != "ok":
+                    # One line a refusal, no address and no IP: the journal shows what the gate stops.
+                    sys.stdout.write("subscribe refused: page token %s\n" % verdict); sys.stdout.flush()
+                    if verdict == "early":                     # the form waits; only a script is early
+                        return self._json(200, answer)
+                    return self._json(400, {"error": "Reload the page and try again."})
                 if not limiter.allow_request(ip):
                     return self._json(200, answer)             # same answer: nothing to learn
                 token = None
@@ -452,6 +531,11 @@ def make_handler(store: Store, limiter: RateLimiter, mailer):
                     token = store.subscribe(email)
                     if token and limiter.allow_mail():
                         mailer.send([confirmation_message(email, token)])
+                    elif token:
+                        # Over the day's cap nothing was mailed, so the address is
+                        # not "mailed within 24 h": tomorrow's try must mail.
+                        store.mail_failed(email)
+                        sys.stdout.write("subscribe: over the daily mail cap, not mailed\n"); sys.stdout.flush()
                 except Exception as exc:  # noqa: BLE001
                     sys.stdout.write("subscribe failed: %s\n" % exc); sys.stdout.flush()
                     if token:
@@ -468,7 +552,7 @@ def make_handler(store: Store, limiter: RateLimiter, mailer):
 def serve(port: int = PORT, db_path: str = DB_PATH, env_file: str = ENV_FILE) -> None:
     key = os.environ.get("RESEND_API_KEY") or read_env(env_file).get("RESEND_API_KEY", "")
     store = Store(db_path)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(store, RateLimiter(), Resend(key)))
+    srv = ThreadingHTTPServer(("127.0.0.1", port), make_handler(store, RateLimiter(), Resend(key), Gate()))
     sys.stdout.write("iris-subscribe listening on 127.0.0.1:%d\n" % port); sys.stdout.flush()
     srv.serve_forever()
 
@@ -483,6 +567,9 @@ def main(argv=None) -> int:
     sub.add_parser("serve").add_argument("--port", type=int, default=PORT)
     sub.add_parser("count"); sub.add_parser("list"); sub.add_parser("seed")
     sub.add_parser("test").add_argument("email")
+    pp = sub.add_parser("purge-pending")
+    pp.add_argument("--since", default="", help="only sign-ups from this UTC date on (YYYY-MM-DD)")
+    pp.add_argument("--go", action="store_true", help="delete; without it the rows are only listed")
     an = sub.add_parser("announce")
     an.add_argument("--dry-run", action="store_true"); an.add_argument("--again"); an.add_argument("--only"); an.add_argument("--to")
     a = ap.parse_args(argv)
@@ -495,6 +582,15 @@ def main(argv=None) -> int:
     if a.cmd == "list":
         for r in store.rows():
             print("%-12s %s  since %s" % (r["status"], r["email"], r["created_at"][:10]))
+        return 0
+    if a.cmd == "purge-pending":
+        rows = store.pending_since(a.since)
+        for r in rows:
+            print("pending      %s  since %s" % (r["email"], r["created_at"][:10]))
+        if a.go:
+            print("deleted %d unconfirmed sign-up(s)" % store.drop_pending(a.since))
+        else:
+            print("%d unconfirmed sign-up(s) would be deleted; add --go to delete" % len(rows))
         return 0
     if a.cmd == "seed":
         ids = [x["id"] for x in json.load(sys.stdin)["articles"]]
