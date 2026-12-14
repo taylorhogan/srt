@@ -1,23 +1,31 @@
-# Iris — a robotic telescope you talk to
+# Iris — an observatory with no astronomer in the loop
 
-![IC 1396A, the Elephant's Trunk Nebula: a dark winding column of dust silhouetted against a red and gold field of glowing hydrogen, its rim burning where the ionization front eats into the cloud](doc/trunk_hero.jpg)
+![M 1, the Crab Nebula, in hydrogen and oxygen light: a ragged oval cage of fine teal filaments, a tangle of red filaments left of centre, and a smooth grey glow between them, in a sparse field of stars](doc/m1_hero.jpg)
 
-*IC 1396A, the Elephant's Trunk — 12.1 hours across four nights: 145
-five-minute exposures through three narrowband filters. Nobody was in the
-observatory for any of them.*
+*M 1, the Crab Nebula: 5.8 hours across three nights, 69 five-minute
+exposures through two narrowband filters, denoised and deblurred. Nobody was
+in the observatory for any of them.*
 
-Text Iris the name of a nebula from your phone. Some clear night — maybe tonight,
-maybe next week when the geometry is right — a roof in a backyard opens on its
-own, a half-ton telescope wakes up, finds the target, and spends the dark hours
-collecting photons that left their source before the pyramids were built. By
-breakfast there is a finished picture on your phone, captioned with how many
-frames survived the night's quality gate. Nobody was in the observatory. Nobody
-was awake.
+On a clear night a roof in a backyard opens on its own. A half-ton telescope
+wakes up, points at a target the observatory's own planner chose that noon, and
+spends the dark hours collecting light that left the wreck of an exploded star
+around 4500 BC, two thousand years before the pyramids were built. It picks
+the filters, refocuses as the air cools, hands over to the next target when
+this one sets behind the trees, and closes the roof before dawn. By breakfast the night's frames are calibrated, stacked,
+denoised, deblurred and rendered, and a target that has enough data is retired
+from the queue. Nobody was in the observatory. Nobody was awake.
 
-That is the whole idea: **a fully autonomous deep-sky observatory run by
-conversation**, built on one stubborn principle — *measure it, or it isn't
-true*. Every subsystem below exists because a measurement demanded it, and most
-of them have caught at least one thing that "looked fine."
+That is the goal: **a deep-sky observatory with no astronomer in the loop**.
+The plan, the night, the safety decisions, the processing and the finished
+picture are all meant to happen without a person, and most of them already do.
+What still waits for a human is short and shrinking: adding a new target to
+the queue, and approving a picture before it is published. You can talk to
+Iris from your phone, and it will answer, but nothing about a night depends on
+anyone doing so.
+
+It is built on one stubborn principle: *measure it, or it isn't true*. Every
+subsystem below exists because a measurement demanded it, and most of them
+have caught at least one thing that "looked fine."
 
 The pictures and the write-ups live at **[irisscience.org](https://irisscience.org)**:
 a gallery, a lab notebook of about thirty science notes (linked throughout this
