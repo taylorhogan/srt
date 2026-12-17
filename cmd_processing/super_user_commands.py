@@ -1393,6 +1393,57 @@ def _scope_confirmed_parked(mount_state: str, vision_parked: bool) -> bool:
     return bool(vision_parked)
 
 
+# A real pointing never reads far below the horizon: the park pose is at +1 deg.
+# A mount powered on and never homed reports whatever its counters woke up with
+# (2026-12-17: altitude -48.7 with the scope sitting at park).
+MOUNT_ALT_PLAUSIBLE = (-5.0, 90.5)
+
+
+def mount_position_plausible(alt) -> bool:
+    """False when PWI4's altitude is one the scope cannot be at: not homed. Pure."""
+    try:
+        return MOUNT_ALT_PLAUSIBLE[0] <= float(alt) <= MOUNT_ALT_PLAUSIBLE[1]
+    except (TypeError, ValueError):
+        return False
+
+
+def stop_park_decision(vision_parked: bool, mount_state: str, alt) -> str:
+    """What stop! does about the mount once the roof reads OPEN. Pure.
+
+    'none'    the mount is parked or unreachable: nothing to move.
+    'camera'  PWI4 says off park but the camera sees the scope AT its park
+              pose: do NOT park. On 2026-12-17 N.I.N.A aborted at its connect
+              step, before FindHome; the mount, powered and never homed, read
+              altitude -48.7; stop! believed it over the camera, sent a park,
+              and an unhomed mount drove the parked scope 844 px off its pose
+              under an open roof. The tag at its recorded pose is the physical
+              fact; a park from there is a no-op at best.
+    'refuse'  the camera does not see park and the mount's own position is
+              impossible (not homed): a park would go somewhere unknown.
+    'park'    the ordinary case: off park by both, coordinates believable.
+    """
+    if mount_state != "not_parked":
+        return "none"
+    if vision_parked:
+        return "camera"
+    if not mount_position_plausible(alt):
+        return "refuse"
+    return "park"
+
+
+def capture_lost_verdict(nina_running: bool, misses: int, limit: int = 2):
+    """(misses, lost) for the main wait: N.I.N.A gone on *limit* checks running. Pure.
+
+    The sequence's own last step writes NONE before N.I.N.A quits, so N.I.N.A
+    absent while the state still says IN_MAIN means it died or aborted, and
+    nothing downstream will ever close the roof (2026-12-17: 'Failed to
+    connect to Filter Wheel', AbortOnError, the roof left open with the run
+    waiting on a state nobody would write).
+    """
+    misses = 0 if nina_running else misses + 1
+    return misses, misses >= limit
+
+
 # How old the last confirmed OPEN may be for a blind park: one night, not last week.
 BLIND_PARK_OPEN_MAX_AGE_H = 16.0
 
@@ -1571,6 +1622,42 @@ def _blind_park(dev_map, inside_view, parked, closed, is_open, mount_state):
     return parked, closed, is_open, mount_state
 
 
+def _keep_camera_park(dev_map, motion, parked, mount_state):
+    """stop!, roof open: the camera sees the scope at park, PWI4 says off park.
+
+    Nothing is moved. Any motion is ended (not a move), the camera looks again,
+    and if the scope is still at its pose the mount's power is cut: an
+    unpowered mount cannot move, and the tag is then the only park sensor,
+    which is the situation at every roof open. Returns (parked, mount_state):
+    'unknown' when the power is confirmed off, so the roof may close on
+    vision; 'not_parked' otherwise, which leaves the roof open and says so.
+    """
+    stopped = _stop_mount_motion()
+    _logger.info("emergency: camera sees park, mount says off park (%s) -- motion %s, not parking",
+                 motion, stopped)
+    social_server.post_social_message(
+        "Camera sees the scope AT park; the mount says it is not (altitude %s). "
+        "Not parking: the camera is believed, the mount is powered down" % motion.get("alt"))
+    time.sleep(5)
+    parked, _closed, _open, _ = get_status_with_lights()
+    if not parked:
+        _logger.warning("emergency: scope left its park pose after the stop -- back to the park path")
+        return parked, mount_state
+    try:
+        if dev_map is None:
+            dev_map = asyncio.run(ku.make_discovery_map())
+        off = asyncio.run(ku.kasa_do(dev_map, {"Telescope mount": 'off'},
+                                     ku.RETRY_URGENT)).get("Telescope mount")
+    except Exception:
+        _logger.exception("emergency: mount power-off failed")
+        off = False
+    if off:
+        _logger.info("emergency: mount power confirmed off; park rests on the camera")
+        return parked, "unknown"
+    _logger.error("emergency: mount power-off NOT CONFIRMED; the roof stays open")
+    return parked, mount_state
+
+
 def _emergency_stop_sequence() -> None:
     """Body of the emergency stop (see :func:`unsafe_cmd`).
 
@@ -1651,7 +1738,23 @@ def _emergency_stop_body() -> None:
 
     # 4. Branch on roof position (safety-critical).
     if is_open:
-        # Roof confirmed open → safe to slew/park the scope.
+        # Roof confirmed open → safe to slew/park the scope. But first: does
+        # the scope need moving at all, and can the mount be believed?
+        motion = _read_mount_motion() if mount_state == "not_parked" else {}
+        decision = stop_park_decision(parked, mount_state, motion.get("alt"))
+        if decision == "camera":
+            parked, mount_state = _keep_camera_park(dev_map, motion, parked, mount_state)
+        elif decision == "refuse":
+            stopped = _stop_mount_motion()
+            msg = ("EMERGENCY: scope NOT at park by the camera, and the mount reports altitude "
+                   "%s, which it cannot be at (not homed); tracking %s. Not parking: an unhomed "
+                   "park goes somewhere unknown. Home and park in PWI4, then roof!! close"
+                   % (motion.get("alt"), stopped))
+            _logger.warning(msg)
+            social_server.post_social_message(msg)
+            pushover.push_message(msg, inside_view, priority=2)
+            set_imaging_state(ImagingState.NONE)
+            return
         if mount_state == "not_parked":
             social_server.post_social_message("Roof open — parking scope")
             try:
@@ -4628,8 +4731,29 @@ def doit_cmd(words: list[str], account: str) -> None:
             home_and_park(None, None)
 
         _logger.info("Waiting for imaging state to return to NONE")
+        misses, lost = 0, False
         while get_imaging_state() != ImagingState.NONE and not is_aborting():
             time.sleep(60)
+            if get_imaging_state() == ImagingState.NONE or is_aborting():
+                break
+            misses, lost = capture_lost_verdict(is_nina_running(), misses)
+            if lost:
+                break
+        if lost and not is_aborting():
+            # N.I.N.A is gone and never wrote NONE: its end sequence will not
+            # run, so nothing else closes the roof (2026-12-17).
+            on_lost = str((cfg.get("nina") or {}).get("on_capture_lost", "stop"))
+            msg = ("N.I.N.A ended without finishing its sequence (see its log). "
+                   + ("Running the emergency stop to park and close."
+                      if on_lost == "stop" else "Nothing is closing the roof: stop! does."))
+            _logger.error(msg)
+            social_server.post_social_message(msg)
+            # The conductor's CAPTURE_LOST has already rung at priority 2, and
+            # the stop rings its own hold: this one is the explanation.
+            pushover.push_message(msg, inside_view)
+            if on_lost == "stop":
+                _emergency_stop_sequence()
+            return
         if is_aborting():
             # Emergency stop fired — do NOT fall through into flats (which would
             # power the mount back on and relaunch NINA). The emergency handler

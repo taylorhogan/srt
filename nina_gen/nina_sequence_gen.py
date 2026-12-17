@@ -1100,6 +1100,35 @@ def horizon_set(name: str, ra_hours: float, dec_degrees: float, after):
 ABORT_ON_ERROR = 2
 
 
+CONNECT_ATTEMPTS = 3
+
+
+def retry_connect(sequence: Any, attempts: int = CONNECT_ATTEMPTS) -> int:
+    """Give every ConnectEquipment item *attempts* tries. Returns how many it set.
+
+    The template's connect step is AbortOnError with one attempt, and it runs
+    before FindHome: on 2026-12-17 one "Failed to connect to Filter Wheel as
+    it was not found" ended the night 34 s after launch. More tries cost
+    seconds; a wheel that is really absent still aborts.
+    """
+    n = 0
+
+    def walk(o):
+        nonlocal n
+        if isinstance(o, dict):
+            if "ConnectEquipment" in str(o.get("$type", "")):
+                if int(o.get("Attempts", 1) or 1) < attempts:
+                    o["Attempts"] = int(attempts)
+                n += 1
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(sequence)
+    return n
+
+
 def park_across_gap(setup: dict, next_id: list, roof_check: Optional[dict] = None) -> bool:
     """Park before this slot's wait and unpark after it. True when inserted.
 
@@ -1815,6 +1844,7 @@ def generate_slots_sequence(template_path: Path, slots: list, output_path: Path,
                                ids=_index_ids(sequence)))
         seed_focus(c, focus_model, next_id, ids=_index_ids(sequence))
         apply_filter_gain(c, ids=_index_ids(sequence))
+        retry_connect(sequence)
         if k > 0:
             # No explicit autofocus after the first slot. Focus follows
             # temperature and filter, and both already have triggers inside
@@ -1953,6 +1983,7 @@ def generate_sequence(
                             ids=_index_ids(sequence))
     seed_focus(sequence, _focus_model(), [_max_id(sequence) + 1])
     apply_filter_gain(sequence, ids=_index_ids(sequence))
+    retry_connect(sequence)
     _refuse_if_broken(sequence, template, output_path, lint_scripts)
     _write_verified(sequence, output_path,
                     [(dso_name, filter_plan, _expected_exposures(dso_name))])

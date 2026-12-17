@@ -445,3 +445,82 @@ def test_power_down_can_leave_the_pegasus_step_out(monkeypatch):
     monkeypatch.setattr(suc.social_server, "post_social_message", lambda m: None)
     suc._power_down_after_close(pegasus=False)
     assert order == [("dehum", True), "pwi4"]
+
+
+# ---- 2026-12-17: N.I.N.A aborted at its connect step, before FindHome ----------------
+# The mount, powered and never homed, read altitude -48.7 with the scope at park;
+# stop! believed it over the camera and drove the parked scope off its pose.
+
+def test_stop_does_not_park_a_scope_the_camera_sees_at_park():
+    assert suc.stop_park_decision(True, "not_parked", -48.7) == "camera"
+    assert suc.stop_park_decision(True, "not_parked", 40.0) == "camera"
+
+
+def test_stop_refuses_to_park_an_unhomed_mount_off_park():
+    assert suc.stop_park_decision(False, "not_parked", -48.7) == "refuse"
+    assert suc.stop_park_decision(False, "not_parked", None) == "refuse"
+
+
+def test_stop_parks_the_ordinary_case_and_moves_nothing_otherwise():
+    assert suc.stop_park_decision(False, "not_parked", 52.0) == "park"
+    assert suc.stop_park_decision(True, "parked", 1.0) == "none"
+    assert suc.stop_park_decision(False, "unknown", None) == "none"
+
+
+def test_mount_position_plausible_bounds():
+    assert suc.mount_position_plausible(1.0) and suc.mount_position_plausible(89.9)
+    assert not suc.mount_position_plausible(-48.7)
+    assert not suc.mount_position_plausible("x")
+
+
+def _camera_park(monkeypatch, *, still_parked, power_off):
+    posts = []
+    monkeypatch.setattr(suc, "_stop_mount_motion", lambda: "stopped")
+    monkeypatch.setattr(suc.social_server, "post_social_message", posts.append)
+    monkeypatch.setattr(suc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(suc, "get_status_with_lights", lambda: (still_parked, False, True, None))
+
+    async def kasa_do(dev_map, wants, retry=None):
+        assert wants == {"Telescope mount": "off"}
+        return {"Telescope mount": power_off}
+    monkeypatch.setattr(suc.ku, "kasa_do", kasa_do)
+    out = suc._keep_camera_park({"devices": 1}, {"alt": -48.7}, True, "not_parked")
+    return out, posts
+
+
+def test_camera_park_cuts_mount_power_and_rests_on_the_camera(monkeypatch):
+    out, posts = _camera_park(monkeypatch, still_parked=True, power_off=True)
+    assert out == (True, "unknown")
+    assert suc._scope_confirmed_parked(out[1], out[0])          # the roof may close on vision
+    assert any("Not parking" in p for p in posts)
+
+
+def test_camera_park_leaves_the_roof_open_when_power_off_is_not_confirmed(monkeypatch):
+    out, _ = _camera_park(monkeypatch, still_parked=True, power_off=False)
+    assert out == (True, "not_parked")
+    assert not suc._scope_confirmed_parked(out[1], out[0])
+
+
+def test_camera_park_hands_back_when_the_scope_left_its_pose(monkeypatch):
+    out, _ = _camera_park(monkeypatch, still_parked=False, power_off=True)
+    assert out == (False, "not_parked")
+
+
+def test_capture_lost_needs_two_checks_running_and_resets():
+    m, lost = suc.capture_lost_verdict(False, 0)
+    assert (m, lost) == (1, False)
+    m, lost = suc.capture_lost_verdict(False, m)
+    assert (m, lost) == (2, True)
+    assert suc.capture_lost_verdict(True, 1) == (0, False)
+
+
+def test_connect_equipment_gets_three_attempts():
+    from nina_gen import nina_sequence_gen as g
+    seq = {"Items": {"$values": [
+        {"$type": "NINA.Plugins.Connector.Instructions.ConnectEquipment, NINA.Plugins.Connector",
+         "Attempts": 1, "ErrorBehavior": 2},
+        {"$type": "NINA.Sequencer.SequenceItem.Telescope.FindHome, NINA.Sequencer", "Attempts": 1}]}}
+    assert g.retry_connect(seq) == 1
+    items = seq["Items"]["$values"]
+    assert items[0]["Attempts"] == 3 and items[0]["ErrorBehavior"] == 2
+    assert items[1]["Attempts"] == 1
