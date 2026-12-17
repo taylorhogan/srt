@@ -195,6 +195,54 @@ def summarize(now: datetime, roof: Optional[dict], scope: str, conductor: Option
             "tonight": tonight, "disk": disk, "alerts": alerts[:3]}
 
 
+# ------------------------------------------------- rain under an open roof
+
+# The display flashes red, silently, while the roof is OPEN and the sky
+# camera says it is raining (owner, 2026-12-17). Two samples, not the
+# detector's three: a false flash costs a glance, a missed one a wet scope.
+FLASH_PERSIST = 2
+FLASH_MAX_AGE_S = 15 * 60          # the sky monitor samples every 5 minutes
+
+
+def raining_now(samples, now_ts: float, detect_pct: float,
+                persist: int = FLASH_PERSIST, max_age_s: float = FLASH_MAX_AGE_S) -> bool:
+    """The newest *persist* rain samples all above the detect threshold, the
+    newest one fresh, and no gap between them longer than *max_age_s*. Pure."""
+    tail = list(samples or [])[-persist:]
+    if len(tail) < persist:
+        return False
+    try:
+        if now_ts - float(tail[-1]["t"]) > max_age_s:
+            return False
+        if any(float(b["t"]) - float(a["t"]) > max_age_s for a, b in zip(tail, tail[1:])):
+            return False
+        return all(float(x["moving_pct"]) > detect_pct for x in tail)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def apply_rain_flash(out: dict, raining: bool) -> dict:
+    """Mark the payload when it rains on an open roof: "flash" for the screen,
+    the words first among the alerts, the level red. Pure."""
+    if raining and (out.get("roof") or {}).get("v") == "OPEN":
+        out["flash"] = "r"
+        out["level"] = "r"
+        out["alerts"] = (["RAIN, ROOF OPEN"] + list(out.get("alerts") or []))[:3]
+    else:
+        out["flash"] = None
+    return out
+
+
+def read_raining(cfg: dict, now_ts: float) -> bool:
+    try:
+        from sentry import rain_detect
+        t = rain_detect._tunables(cfg)
+        return raining_now(rain_detect._load_state().get("samples"), now_ts,
+                           float(t["rain_detect_pct"]))
+    except Exception:  # noqa: BLE001 -- no rain reading is not rain
+        return False
+
+
 # ----------------------------------------------------------------- the reads
 
 def read_roof() -> Optional[dict]:
@@ -906,6 +954,7 @@ def build(cfg: dict) -> dict:
     out = summarize(now, read_roof(), read_scope(), conductor.state(2.0),
                     conductor.get_plan(night_of, 3.0), plan_text, live, disk_gb,
                     timeline=timeline)
+    apply_rain_flash(out, read_raining(cfg, now.timestamp()))
     night, frames = read_night(cfg, now)
     out["fwhm"] = fwhm_series(frames)
     # While imaging, the display switches to three big-type pages: the time

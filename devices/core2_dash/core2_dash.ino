@@ -94,6 +94,21 @@ static size_t jpgLen = 0;
 static const size_t JPG_MAX = 64 * 1024;
 static String jpgId = "";
 static uint32_t lastOk = 0, lastPoll = 0;
+
+// Rain on an open roof (2026-12-17): the server sends "flash":"r" and the whole
+// screen blinks red at full brightness, with no sound, over every page and
+// over a screen that was switched off. Any button hushes it for FLASH_HUSH_MS;
+// it comes back if it is still raining on an open roof after that. Stale data
+// stops it: the status page's NO UPDATE line is the truth then.
+static const uint32_t FLASH_HALF_MS = 500;
+static const uint32_t FLASH_HUSH_MS = 10UL * 60 * 1000;
+static uint32_t flashHushUntil = 0, flashAt = 0;
+static bool flashing = false, flashPhase = false;
+
+static bool flashWanted() {
+  return haveData && millis() - lastOk <= STALE_MS
+         && String(doc["flash"] | "") == "r" && millis() >= flashHushUntil;
+}
 static String lastErr = "starting";
 
 // Wi-Fi on a mesh (2026-10-25): by default the ESP32 joins the FIRST access
@@ -648,6 +663,7 @@ static bool handleButtons() {
   bool any = M5.BtnA.wasClicked() || M5.BtnB.wasClicked() || M5.BtnC.wasClicked()
              || M5.BtnA.wasHold() || M5.BtnB.wasHold() || M5.BtnC.wasHold();
   if (!any) return false;
+  if (flashing) { flashHushUntil = millis() + FLASH_HUSH_MS; flashing = false; return true; }
   if (screenOff) { screenOff = false; return true; }           // any button wakes it
   if (M5.BtnA.wasClicked()) { screenOff = true; return true; }
   if (M5.BtnB.wasClicked()) { infoUntil = millis() + 10000; return true; }
@@ -725,6 +741,16 @@ void loop() {
     fetchImage();
     repaint = (page == PG_STATUS);                // other pages refresh on their next turn
   }
+  if (flashWanted()) {                         // rain on an open roof: nothing else is shown
+    if (!flashing || millis() - flashAt >= FLASH_HALF_MS) {
+      flashing = true; flashAt = millis(); flashPhase = !flashPhase;
+      M5.Display.setBrightness(255);
+      M5.Display.fillScreen(flashPhase ? TFT_RED : TFT_BLACK);
+    }
+    delay(30);
+    return;
+  }
+  if (flashing) { flashing = false; repaint = true; }   // it stopped: back to the pages
   static bool infoShown = false;               // repaint once when the info page times out
   if (infoShown && millis() >= infoUntil) { infoShown = false; repaint = true; }
   if (millis() < infoUntil) infoShown = true;

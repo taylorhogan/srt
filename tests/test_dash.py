@@ -380,3 +380,33 @@ def test_seeing_page_is_the_hour_under_way_and_the_nights_worst():
     assert dash.seeing_page(times, winds, "2026-11-25T20:00")["c"] == "r"     # 46: bad
     assert dash.seeing_page(times, winds, "2026-11-25T21:00") is None          # no wind for the hour
     assert dash.seeing_page(times, winds, "2026-11-25T16:00") is None
+
+
+def _samples(*pcts, end=1000.0, step=300.0):
+    n = len(pcts)
+    return [{"t": end - step * (n - 1 - i), "moving_pct": p} for i, p in enumerate(pcts)]
+
+
+def test_raining_now_needs_two_fresh_samples_over_the_threshold():
+    assert dash.raining_now(_samples(0.5, 40.0, 55.0), 1100.0, 10.0)
+    assert not dash.raining_now(_samples(40.0, 55.0, 2.0), 1100.0, 10.0)      # it stopped
+    assert not dash.raining_now(_samples(0.5, 0.6, 55.0), 1100.0, 10.0)       # one spike
+    assert not dash.raining_now(_samples(55.0), 1100.0, 10.0)
+    assert not dash.raining_now(_samples(40.0, 55.0), 1000.0 + 3600, 10.0)    # an old reading
+    assert not dash.raining_now(_samples(40.0, 55.0, step=7200.0), 1100.0, 10.0)  # last night's + one
+    assert not dash.raining_now(None, 1100.0, 10.0)
+    assert not dash.raining_now([{"t": "x"}, {"moving_pct": 50}], 1100.0, 10.0)
+
+
+def test_the_flash_is_rain_and_an_open_roof_together():
+    wet = dash.apply_rain_flash(_sum(now="2026-10-22 23:00", roof=_roof("OPEN", "2026-10-22 18:00"),
+                                     state="SLOT_IMAGING"), True)
+    assert wet["flash"] == "r" and wet["level"] == "r" and wet["alerts"][0] == "RAIN, ROOF OPEN"
+    assert len(wet["alerts"]) <= 3
+    dry = dash.apply_rain_flash(_sum(now="2026-10-22 23:00", roof=_roof("OPEN", "2026-10-22 18:00"),
+                                     state="SLOT_IMAGING"), False)
+    assert dry["flash"] is None and dry["level"] != "r" and "RAIN, ROOF OPEN" not in dry["alerts"]
+    for v in ("SHUT", "?"):
+        shut = dash.apply_rain_flash(_sum(roof=_roof(v)), True)
+        assert shut["flash"] is None and "RAIN, ROOF OPEN" not in shut["alerts"]
+    assert dash.apply_rain_flash(_sum(roof=None), True)["flash"] is None
