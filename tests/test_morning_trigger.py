@@ -113,3 +113,10 @@ def test_a_morning_already_on_record_is_not_run_twice():
     assert mt.run_decision({"date": "2026-11-22", "render_rc": 1}, today) == "run"     # a failed render may be retried
     assert mt.run_decision(None, today) == "run"
     assert mt.run_decision({"date": "2026-11-22", "render_rc": 0}, today, force=True) == "run"
+    # 2026-12-17: a record older than the newest frame served an earlier session
+    rec = {"date": "2026-11-22", "render_rc": 0, "written": "2026-11-21T13:12:46"}
+    assert mt.run_decision(rec, today, record_min=905, frame_min=165) == "run"
+    assert mt.run_decision(rec, today, record_min=30, frame_min=165).startswith("this morning")
+    assert mt.run_decision(rec, today, record_min=905, frame_min=None).startswith("this morning")
+    assert mt.record_age_min(rec, mt.dt.datetime(2026, 11, 22, 4, 17, 46)) == 905.0
+    assert mt.record_age_min({}, mt.dt.datetime(2026, 11, 22)) is None

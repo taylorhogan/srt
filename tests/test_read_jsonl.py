@@ -3,7 +3,11 @@
 The PC went down mid-append on 2026-12-15 and left NUL bytes in front of one
 record of rain_log.jsonl; `seen` failed on it every time after.
 """
-from scripts import sky_transparency_report as tr
+import pytest
+
+pytest.importorskip("numpy")      # CI installs pytest alone
+pytest.importorskip("astropy")
+from scripts import sky_transparency_report as tr  # noqa: E402
 
 
 def test_nul_padding_is_stripped_and_garbage_is_skipped(tmp_path):

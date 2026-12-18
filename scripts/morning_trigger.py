@@ -273,7 +273,34 @@ def read_last_run() -> Optional[dict]:
         return None
 
 
-def run_decision(last_run: Optional[dict], today: dt.date, force: bool = False) -> str:
+def frames_quiet_for() -> float | None:
+    """Minutes since the newest light or flat was written, on the observatory's
+    clock; None when it cannot be reached, 99999 with no frame at all."""
+    out = _ps(
+        "$f = Get-ChildItem -Path '%s\\*\\cdk17\\*\\LIGHT\\*.fits','%s\\cdk17\\*\\FLAT\\*.fits' "
+        "-ErrorAction SilentlyContinue "
+        "| Sort-Object LastWriteTime -Descending | Select-Object -First 1; "
+        "if ($f) { [int]((Get-Date) - $f.LastWriteTime).TotalMinutes } else { 99999 }"
+        % (TARGETS, TARGETS))
+    if out is None:
+        return None
+    try:
+        return float(out.splitlines()[-1].strip())
+    except (ValueError, IndexError):
+        return None
+
+
+def record_age_min(last_run: Optional[dict], now: dt.datetime) -> Optional[float]:
+    """Minutes since the run record was written (this machine's clock). Pure."""
+    try:
+        written = dt.datetime.fromisoformat(str(last_run["written"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (now.replace(tzinfo=None) - written.replace(tzinfo=None)).total_seconds() / 60.0
+
+
+def run_decision(last_run: Optional[dict], today: dt.date, force: bool = False,
+                 record_min: Optional[float] = None, frame_min: Optional[float] = None) -> str:
     """"run", or why not: a morning whose run finished is not run twice. Pure.
 
     The PC's signal and the 20:00 fallback are two instances of this script
@@ -283,6 +310,13 @@ def run_decision(last_run: Optional[dict], today: dt.date, force: bool = False) 
     if force or not last_run:
         return "run"
     if last_run.get("date") == today.isoformat() and last_run.get("render_rc") == 0:
+        # A record older than the observatory's newest frame served an earlier
+        # session of the same date: on 2026-12-17 a 13:00 rehearsal ended in
+        # NINA_FLATS_DONE, the run it started was filed under the 18th, and the
+        # real night's signal at 04:18 found it and synced nothing. Both ages
+        # are minutes on their own machine's clock, so the clocks need not agree.
+        if record_min is not None and frame_min is not None and frame_min < record_min:
+            return "run"
         return "this morning's run is on record (written %s)" % last_run.get("written", "?")
     return "run"
 
@@ -463,7 +497,15 @@ def main() -> int:
 
     # One run a morning: the signalled instance and the 20:00 fallback both
     # arrive here; the second finds the record or the lock and leaves.
-    why_not = run_decision(read_last_run(), morning_date(dt.datetime.now().astimezone()), args.force)
+    last = read_last_run()
+    now = dt.datetime.now().astimezone()
+    why_not = run_decision(last, morning_date(now), args.force)
+    if why_not != "run":
+        frame_min = frames_quiet_for()
+        why_not = run_decision(last, morning_date(now), args.force,
+                               record_age_min(last, now), frame_min)
+        if why_not == "run":
+            log(f"  the run on record predates the newest frame ({frame_min:.0f} min old); running again")
     if why_not != "run":
         log(f"  {why_not}; exiting")
         return 0
