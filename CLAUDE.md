@@ -560,6 +560,19 @@ Since 2026-09-25 the conductor decides both invariants (ADR 0014): every roof fi
   then off, never a bare off. The purge keeps its newest sets per (filter, gain), so a filter's
   gain-0 flats survive its move to 26 for the gain-0 lights already on disk.
 
+  **Each night's lights are divided by the flat session nearest in date
+  (2026-12-18, `stacker.nearest_flat_sets`, `calibration.flat_match` =
+  `nearest`; `newest` is the one master from the newest `flat_sets`).** A dust
+  donut on the G filter sits in a different place in every flat session (12-17
+  over 12-11: +-1.7 %), and NGC 2403's first G stack, divided by one master of
+  the newest three sets, carried a ring 1100 px across; with the night's own
+  20 flats it is gone. `stack()` builds one master per session it needs (the
+  pool is every session of the filter under `flat_root` at the stack's gain,
+  not only the newest sets it was handed), a tie goes to the later session, a
+  session under 5 frames is no candidate, and `info["flat_sets"]` records
+  night -> session. Only `stack()` does this: the convergence curve, the light
+  curve and the movie still take one master (`calibration_from_config`).
+
   Flats live per session as `<flat_root>/<date>/FLAT` with every filter mixed
   together, so they are grouped by FITS `FILTER` header rather than by directory
   (`flats_by_filter`). They accumulate at ~1.2 GB per filter per night and are

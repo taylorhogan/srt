@@ -573,6 +573,11 @@ class PublicConfig():
             # whose sync keeps every flat ever taken, too: a disturbed optical
             # train ages out of the masters in this many nights.
             "flat_sets": 3,
+            # Each night's lights are divided by the flat session nearest in
+            # date (stacker.nearest_flat_sets, 2026-12-18: a dust donut on the
+            # G filter that moves between sessions left a ring in NGC 2403).
+            # "newest" = one master from the newest flat_sets, as before.
+            "flat_match": "nearest",
         },
 
         # Percentages of SKY SIGNAL, and only meaningful with calibration

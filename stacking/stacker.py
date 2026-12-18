@@ -27,6 +27,7 @@ flat_dirs={filter: Path} to supply per-filter flat directories. Darks and
 biases are filter-agnostic.
 """
 
+import datetime as _dt
 import logging
 import os
 import sys
@@ -1202,7 +1203,12 @@ def _register_spill_worker(i: int, path: Path, det_target, ref_shape, master_npy
     load, calibrate against the master .npy paths, register onto the shared
     control points, level to its own sky median and spill as f<i>.npy.
     Returns (i, npy path or None, level, reason)."""
-    bias, dark, flat = (np.load(m, mmap_mode="r") if m else None for m in master_npys)
+    # the flat may be per frame: {str(light): npy, None: the default} (flat_match)
+    flat_npy = master_npys[2]
+    if isinstance(flat_npy, dict):
+        flat_npy = flat_npy.get(str(Path(path)), flat_npy.get(None))
+    bias, dark, flat = (np.load(m, mmap_mode="r") if m else None
+                        for m in (master_npys[0], master_npys[1], flat_npy))
     try:
         frame = _calibrate(_load_fits_2d(Path(path)), bias, dark, flat)
     except Exception as exc:
@@ -1804,6 +1810,12 @@ def stack(
         progress_cb("calibration masters…")
     master_bias = master_dark = master_flat = None
     bias_npy = dark_npy = _flat_npy = None
+    flat_npy_for: dict = {}        # str(light) -> its night's master flat npy
+    flat_sets_used: dict = {}      # light night -> flat session
+
+    def _flat_of(path):
+        npy = flat_npy_for.get(str(Path(path)))
+        return np.load(npy, mmap_mode="r") if npy else master_flat
     if bias_paths:
         bias_npy = _cached_master(list(bias_paths), "bias")
         master_bias = np.load(bias_npy, mmap_mode="r")
@@ -1819,6 +1831,24 @@ def stack(
         _flat_npy = build_master_flat_npy(list(flat_paths), _cal, "stack")
         if _flat_npy is not None:
             master_flat = np.load(_flat_npy, mmap_mode="r")
+        # Each night's lights against the flat session nearest in date.
+        if _flat_npy is not None and flat_match_mode() == "nearest":
+            matched = nearest_flat_sets(light_paths, flat_pool_for(light_paths, flat_paths, gain))
+            built: dict = {}
+            for lp, fs in matched.items():
+                key = tuple(fs)
+                if key not in built:
+                    built[key] = build_master_flat_npy(list(fs), _cal, "stack")
+                if built[key] is not None:
+                    flat_npy_for[str(lp)] = str(built[key])
+                    night = Path(lp).parent.parent.name
+                    flat_sets_used[night] = fs[0].parent.parent.name
+            if flat_sets_used:
+                _logger.info("Flats matched by night: %s", ", ".join(
+                    "%s<-%s" % kv for kv in sorted(flat_sets_used.items())))
+                if progress_cb:
+                    progress_cb("flats matched by night (%d night(s), %d flat set(s))" % (
+                        len(flat_sets_used), len(set(flat_sets_used.values()))))
 
     # Measure FWHM + star count (one detection pass) whenever a method needs
     # FWHM weights or any quality criterion is active. Both come from the same
@@ -1940,7 +1970,7 @@ def stack(
             for p in accepted:
                 _ckpt(cancel_cb)
                 _spill(_calibrate(_load_fits_2d(p), master_bias, master_dark,
-                                  master_flat), p)
+                                  _flat_of(p)), p)
         else:
             if shared_reference is not None:
                 det_target, ref_shape = shared_reference
@@ -1953,7 +1983,7 @@ def stack(
                     ref_idx = 0
                 _logger.info("Registering %d frames to accepted[%d]…", len(accepted), ref_idx)
                 reference = _calibrate(_load_fits_2d(accepted[ref_idx]), master_bias,
-                                       master_dark, master_flat)
+                                       master_dark, _flat_of(accepted[ref_idx]))
                 ref_shape = reference.shape
                 det_target = _reference_control_points(_despike(reference))
                 if det_target is None:
@@ -1966,7 +1996,8 @@ def stack(
             pending = [(i, p) for i, p in enumerate(accepted) if i != ref_idx]
             master_npys = (str(bias_npy) if bias_npy else None,
                            str(dark_npy) if dark_npy else None,
-                           str(_flat_npy) if _flat_npy else None)
+                           ({**flat_npy_for, None: str(_flat_npy)} if flat_npy_for
+                            else (str(_flat_npy) if _flat_npy else None)))
             got = _register_many(pending, det_target, ref_shape, master_npys, tmp_dir,
                                  cancel_cb, progress_cb, n_total=len(accepted))
             for i, p in pending:
@@ -2085,6 +2116,7 @@ def stack(
         "gain": {"gain": gain[0], "offset": gain[1],
                  "rejected_other_gain": [str(p) for p in other_gain],
                  "calibration_dropped": gain_note},
+        "flat_sets": dict(flat_sets_used),
     }
     if keep_frames_dir is not None:
         info["frames"] = {
@@ -2299,6 +2331,80 @@ def flat_dirs_from_root(root: Optional[Path]) -> tuple[Optional[Path], Optional[
     if subdirs:
         return None, subdirs
     return root, None
+
+
+FLAT_MATCH_MIN_FRAMES = 5
+
+
+def _night_of(path, kind: str):
+    """The date of a frame's session folder (<night>/<KIND>/file), or None. Pure."""
+    p = Path(path)
+    if p.parent.name.upper() != kind:
+        return None
+    try:
+        return _dt.datetime.strptime(p.parent.parent.name, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def nearest_flat_sets(light_paths, flat_paths, min_frames: int = FLAT_MATCH_MIN_FRAMES) -> dict:
+    """{light path: [the flats of the session nearest its night]}. Pure.
+
+    2026-12-18: NGC 2403's first G stack carried a ring 1100 px across. A dust
+    donut on the G filter sits in a different place in every flat session
+    (12-17 over 12-11: +-1.7 %), and one master from the newest three sets
+    corrects for none of them; divided by the night's own 20 flats the ring is
+    gone. So each night of lights is divided by the flat session nearest in
+    date (its own when there is one; a tie goes to the later, which was shot
+    hours after the lights and not days before). A session with fewer than
+    *min_frames* is not a candidate. A light or flat outside the
+    <YYYY-MM-DD>/LIGHT|FLAT layout is not matched: the light is absent from
+    the answer and the caller's one master serves it.
+    """
+    sessions: dict = {}
+    for f in flat_paths or []:
+        d = _night_of(f, "FLAT")
+        if d is not None:
+            sessions.setdefault(d, []).append(Path(f))
+    sessions = {d: sorted(fs) for d, fs in sessions.items() if len(fs) >= min_frames}
+    out: dict = {}
+    if not sessions:
+        return out
+    for lp in light_paths or []:
+        night = _night_of(lp, "LIGHT")
+        if night is None:
+            continue
+        best = min(sessions, key=lambda d: (abs((d - night).days), -d.toordinal()))
+        out[Path(lp)] = sessions[best]
+    return out
+
+
+def flat_match_mode() -> str:
+    """calibration.flat_match: "nearest" (default) or "newest" (one master)."""
+    try:
+        from configs import config
+        return str((config.data().get("calibration") or {}).get("flat_match", "nearest")).lower()
+    except Exception:
+        return "nearest"
+
+
+def flat_pool_for(light_paths, flat_paths, gain) -> list:
+    """Every flat on disk a light of this stack may be matched to: the given
+    flats plus every session of the same filter under calibration.flat_root at
+    the stack's gain. Callers pass the newest sets only (newest_flat_sets), and
+    an October night's own flats are not among them on the Spark."""
+    pool = [Path(f) for f in flat_paths or []]
+    try:
+        from configs import config
+        root = (config.data().get("calibration") or {}).get("flat_root")
+        filt = str(fits.getheader(Path(light_paths[0])).get("FILTER", "")).strip()
+        if root and filt:
+            more = flats_by_filter(Path(root)).get(filt, [])
+            _b, _d, more, _n = match_calibration(gain, [], [], more)
+            pool = _dedupe(pool + list(more or []))
+    except Exception:
+        _logger.exception("flat pool: could not read the flat root; using the given flats")
+    return pool
 
 
 def newest_flat_sets(paths: list[Path], n: int) -> list[Path]:
