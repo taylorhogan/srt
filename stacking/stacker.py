@@ -223,6 +223,11 @@ class CalibrationSet(NamedTuple):
     # Flats are per-filter, so this is filled in per channel by the caller
     # (see build_master_flat_npy) rather than by load_calibration_set.
     flat_npy: Optional[Path] = None
+    # Every flat of the filter at the stack's gain (strings: this tuple is
+    # pickled to workers). With it, and calibration.flat_match "nearest", a
+    # frame whose path is known is divided by the master of the flat session
+    # nearest its night (flat_npy_for_light) and flat_npy is the fallback.
+    flat_pool: Optional[tuple] = None
     # Boolean map of defective pixels, derived from the master dark. See
     # _hot_pixel_map for why subtracting the dark is not enough on its own.
     hotmap_npy: Optional[Path] = None
@@ -527,6 +532,17 @@ def calibration_from_config(filter_name: Optional[str] = None,
             npy = build_master_flat_npy(flat, cal, (filter_name or "").replace("-", ""))
             if npy is not None:
                 cal = cal._replace(flat_npy=npy)
+                lights = ([] if like is None else [like] if isinstance(like, (str, Path))
+                          else list(like))
+                # No light named = no gain known = no pool: the one master, as before.
+                if lights and flat_match_mode() == "nearest":
+                    gain = camera_gain(Path(stack_like(lights, filter_name)))
+                    pool = flat_pool_for(lights, flat, gain, filter_name=filter_name)
+                    cal = cal._replace(flat_pool=tuple(str(p) for p in pool))
+                    # Build the named lights' masters here, in the parent, so
+                    # pool workers find them on disk and never race to build.
+                    for lp in lights:
+                        flat_npy_for_light(lp, cal)
         return cal
     except Exception:
         _logger.exception("Could not build calibration masters — using raw frames")
@@ -577,7 +593,7 @@ def build_master_flat_npy(flat_paths: list[Path], cal: CalibrationSet,
     if not np.isfinite(mean) or mean == 0:
         return None
     master = np.clip(master / mean, 0.05, None).astype(np.float32)
-    tmp = out.with_suffix(".tmp.npy")
+    tmp = out.with_suffix(".%d.tmp.npy" % os.getpid())
     np.save(tmp, master)
     tmp.replace(out)
     _after_build(out)
@@ -585,7 +601,7 @@ def build_master_flat_npy(flat_paths: list[Path], cal: CalibrationSet,
 
 
 def _apply_calibration(frame: np.ndarray, cal: Optional[CalibrationSet],
-                       exptime: Optional[float]) -> np.ndarray:
+                       exptime: Optional[float], path=None) -> np.ndarray:
     """Subtract master bias and exposure-scaled master dark, in place."""
     if cal is None:
         return frame
@@ -599,11 +615,13 @@ def _apply_calibration(frame: np.ndarray, cal: Optional[CalibrationSet],
             frame -= np.asarray(dark, dtype=np.float32) * (exptime / cal.dark_exptime)
         else:
             frame -= dark
-    if cal.flat_npy is not None:
+    flat_npy = flat_npy_for_light(path, cal) if path is not None else cal.flat_npy
+    if flat_npy is not None:
         # (raw - bias - dark) / flat, in that order. The master is normalised to
         # mean 1 and floored away from zero at build time, so this needs no
-        # guard and no temporary the size of the frame.
-        frame /= np.load(cal.flat_npy, mmap_mode="r")
+        # guard and no temporary the size of the frame. With the frame's path
+        # known the flat is its own night's (flat_npy_for_light).
+        frame /= np.load(flat_npy, mmap_mode="r")
     if cal.hotmap_npy is not None:
         # Replace known-defective pixels with their own neighbourhood. Last,
         # so the value substituted is a calibrated one. Only pixels the master
@@ -897,7 +915,7 @@ def _load_calibrated(path: Path, cal: Optional["CalibrationSet"]) -> np.ndarray:
         exptime = float(fits.getheader(path).get("EXPTIME", 0.0)) or None
     except Exception:
         exptime = None
-    return _apply_calibration(frame, cal, exptime)
+    return _apply_calibration(frame, cal, exptime, path=path)
 
 
 def _register_one(
@@ -1812,6 +1830,7 @@ def stack(
     bias_npy = dark_npy = _flat_npy = None
     flat_npy_for: dict = {}        # str(light) -> its night's master flat npy
     flat_sets_used: dict = {}      # light night -> flat session
+    flat_sets_rejected: dict = {}  # flat session -> why it was passed over
 
     def _flat_of(path):
         npy = flat_npy_for.get(str(Path(path)))
@@ -1833,12 +1852,17 @@ def stack(
             master_flat = np.load(_flat_npy, mmap_mode="r")
         # Each night's lights against the flat session nearest in date.
         if _flat_npy is not None and flat_match_mode() == "nearest":
-            matched = nearest_flat_sets(light_paths, flat_pool_for(light_paths, flat_paths, gain))
+            matched, flat_rejected = choose_flat_sets(
+                light_paths, flat_pool_for(light_paths, flat_paths, gain))
+            for d, why in sorted(flat_rejected.items()):
+                flat_sets_rejected[d.isoformat()] = why
+                if progress_cb:
+                    progress_cb("flat session %s not used: %s" % (d.isoformat(), why))
             built: dict = {}
             for lp, fs in matched.items():
                 key = tuple(fs)
                 if key not in built:
-                    built[key] = build_master_flat_npy(list(fs), _cal, "stack")
+                    built[key] = build_master_flat_npy(list(fs), _cal, "night")
                 if built[key] is not None:
                     flat_npy_for[str(lp)] = str(built[key])
                     night = Path(lp).parent.parent.name
@@ -2117,6 +2141,7 @@ def stack(
                  "rejected_other_gain": [str(p) for p in other_gain],
                  "calibration_dropped": gain_note},
         "flat_sets": dict(flat_sets_used),
+        "flat_sets_rejected": dict(flat_sets_rejected),
     }
     if keep_frames_dir is not None:
         info["frames"] = {
@@ -2334,6 +2359,18 @@ def flat_dirs_from_root(root: Optional[Path]) -> tuple[Optional[Path], Optional[
 
 
 FLAT_MATCH_MIN_FRAMES = 5
+# A flat session is trusted only when it looks like a flat (2026-12-18): a
+# night's lights are divided by ONE session now, where three used to dilute a
+# bad one. Raw ADU on a 16-bit scale; the trained and auto-exposure flats sit
+# at 20-35 k.
+FLAT_SET_MIN_ADU = 3000.0
+FLAT_SET_MAX_ADU = 58000.0
+FLAT_SET_SAT_ADU = 65000.0
+FLAT_SET_SAT_FRAC = 0.01
+# Its illumination on the gate's coarse grid against its two neighbours in
+# date (real sessions agree to 0.1 %): odd when it differs from BOTH by more
+# than this while they agree.
+FLAT_SET_AGREE = 0.02
 
 
 def _night_of(path, kind: str):
@@ -2347,7 +2384,18 @@ def _night_of(path, kind: str):
         return None
 
 
-def nearest_flat_sets(light_paths, flat_paths, min_frames: int = FLAT_MATCH_MIN_FRAMES) -> dict:
+def flat_sessions(flat_paths, min_frames: int = FLAT_MATCH_MIN_FRAMES) -> dict:
+    """{date: [flats]} for every dated session with at least *min_frames*. Pure."""
+    sessions: dict = {}
+    for f in flat_paths or []:
+        d = _night_of(f, "FLAT")
+        if d is not None:
+            sessions.setdefault(d, []).append(Path(f))
+    return {d: sorted(fs) for d, fs in sessions.items() if len(fs) >= min_frames}
+
+
+def nearest_flat_sets(light_paths, flat_paths, min_frames: int = FLAT_MATCH_MIN_FRAMES,
+                      skip=()) -> dict:
     """{light path: [the flats of the session nearest its night]}. Pure.
 
     2026-12-18: NGC 2403's first G stack carried a ring 1100 px across. A dust
@@ -2357,16 +2405,13 @@ def nearest_flat_sets(light_paths, flat_paths, min_frames: int = FLAT_MATCH_MIN_
     gone. So each night of lights is divided by the flat session nearest in
     date (its own when there is one; a tie goes to the later, which was shot
     hours after the lights and not days before). A session with fewer than
-    *min_frames* is not a candidate. A light or flat outside the
-    <YYYY-MM-DD>/LIGHT|FLAT layout is not matched: the light is absent from
-    the answer and the caller's one master serves it.
+    *min_frames*, or whose date is in *skip* (a set that failed its check), is
+    not a candidate. A light or flat outside the <YYYY-MM-DD>/LIGHT|FLAT
+    layout is not matched: the light is absent from the answer and the
+    caller's one master serves it.
     """
-    sessions: dict = {}
-    for f in flat_paths or []:
-        d = _night_of(f, "FLAT")
-        if d is not None:
-            sessions.setdefault(d, []).append(Path(f))
-    sessions = {d: sorted(fs) for d, fs in sessions.items() if len(fs) >= min_frames}
+    sessions = {d: fs for d, fs in flat_sessions(flat_paths, min_frames).items()
+                if d not in set(skip)}
     out: dict = {}
     if not sessions:
         return out
@@ -2379,6 +2424,123 @@ def nearest_flat_sets(light_paths, flat_paths, min_frames: int = FLAT_MATCH_MIN_
     return out
 
 
+def flat_set_level_fault(sig: Optional[dict]) -> str:
+    """Why a flat session's own numbers rule it out, or "". Pure."""
+    if not sig:
+        return "could not be read"
+    med, sat = float(sig.get("median", 0.0)), float(sig.get("sat_frac", 0.0))
+    if sat > FLAT_SET_SAT_FRAC:
+        return "saturated (%.0f %% of pixels at full scale)" % (100 * sat)
+    if med > FLAT_SET_MAX_ADU:
+        return "overexposed (median %.0f ADU)" % med
+    if med < FLAT_SET_MIN_ADU:
+        return "underexposed (median %.0f ADU)" % med
+    return ""
+
+
+def _grid_gap(a, b) -> float:
+    a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    if a.shape != b.shape or not a.size:
+        return 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        r = (a / np.median(a)) / (b / np.median(b)) - 1.0
+    r = r[np.isfinite(r)]
+    return float(np.max(np.abs(r))) if r.size else 0.0
+
+
+def flat_set_verdict(sig: Optional[dict], neighbours: list) -> str:
+    """Why a flat session is not to be used, or "". Pure.
+
+    Its own level first (flat_set_level_fault); then, with two sound
+    neighbours, its coarse illumination against theirs: differing from both by
+    more than FLAT_SET_AGREE while they agree with each other is a set shot
+    with something wrong (the panel off, a stuck wheel), and a dust mote that
+    moved is two orders of magnitude under that on this grid.
+    """
+    why = flat_set_level_fault(sig)
+    if why:
+        return why
+    sound = [n for n in neighbours if n and not flat_set_level_fault(n)][:2]
+    if len(sound) < 2:
+        return ""
+    g = sig.get("grid")
+    gaps = [_grid_gap(g, n.get("grid")) for n in sound]
+    if min(gaps) > FLAT_SET_AGREE and _grid_gap(sound[0].get("grid"), sound[1].get("grid")) <= FLAT_SET_AGREE:
+        return "illumination differs from the sessions either side by %.0f %%" % (100 * min(gaps))
+    return ""
+
+
+_FLAT_SIG_MEMO: dict = {}
+
+
+def flat_set_signature(paths, sample: int = 3) -> Optional[dict]:
+    """{median, sat_frac, grid} of a flat session from *sample* of its frames
+    (every 16th pixel; grid = 8 x 12 block medians), cached beside the masters
+    as json. None when no frame can be read."""
+    import json
+    paths = sorted(Path(p) for p in paths)
+    if not paths:
+        return None
+    try:
+        out = _master_cache_path(paths, "flatsig").with_suffix(".json")
+    except OSError:
+        return None
+    if str(out) in _FLAT_SIG_MEMO:
+        return _FLAT_SIG_MEMO[str(out)]
+    try:
+        sig = json.loads(out.read_text())
+        _FLAT_SIG_MEMO[str(out)] = sig
+        return sig
+    except (OSError, ValueError):
+        pass
+    picks = [paths[i] for i in sorted({0, len(paths) // 2, len(paths) - 1})][:sample]
+    subs = []
+    for p in picks:
+        try:
+            subs.append(_load_fits_2d(p)[::16, ::16])
+        except Exception:
+            continue
+    if not subs:
+        return None
+    m = np.mean(subs, axis=0)
+    ny, nx = 8, 12
+    h, w = (m.shape[0] // ny) * ny, (m.shape[1] // nx) * nx
+    grid = np.median(m[:h, :w].reshape(ny, h // ny, nx, w // nx), axis=(1, 3))
+    sig = {"median": float(np.median(m)),
+           "sat_frac": float(np.mean(np.stack(subs) >= FLAT_SET_SAT_ADU)),
+           "grid": [[round(float(v), 2) for v in row] for row in grid]}
+    try:
+        out.write_text(json.dumps(sig))
+    except OSError:
+        pass
+    _FLAT_SIG_MEMO[str(out)] = sig
+    return sig
+
+
+def choose_flat_sets(light_paths, flat_paths, min_frames: int = FLAT_MATCH_MIN_FRAMES,
+                     signature=flat_set_signature) -> tuple:
+    """(nearest_flat_sets' answer among the sessions that pass their check,
+    {date: why} for the ones that did not). Only sessions a light would use
+    are ever read, with the two nearest others in date as their neighbours."""
+    sessions = flat_sessions(flat_paths, min_frames)
+    rejected: dict = {}
+    checked: set = set()
+    while True:
+        matched = nearest_flat_sets(light_paths, flat_paths, min_frames, skip=rejected)
+        chosen = {_night_of(fs[0], "FLAT") for fs in matched.values()}
+        new = [d for d in sorted(chosen) if d not in checked]
+        if not new:
+            return matched, rejected
+        for d in new:
+            checked.add(d)
+            others = sorted((o for o in sessions if o != d and o not in rejected),
+                            key=lambda o: abs((o - d).days))[:2]
+            why = flat_set_verdict(signature(sessions[d]), [signature(sessions[o]) for o in others])
+            if why:
+                rejected[d] = why
+                _logger.warning("Flat session %s not used: %s", d.isoformat(), why)
+
+
 def flat_match_mode() -> str:
     """calibration.flat_match: "nearest" (default) or "newest" (one master)."""
     try:
@@ -2388,7 +2550,7 @@ def flat_match_mode() -> str:
         return "nearest"
 
 
-def flat_pool_for(light_paths, flat_paths, gain) -> list:
+def flat_pool_for(light_paths, flat_paths, gain, filter_name: Optional[str] = None) -> list:
     """Every flat on disk a light of this stack may be matched to: the given
     flats plus every session of the same filter under calibration.flat_root at
     the stack's gain. Callers pass the newest sets only (newest_flat_sets), and
@@ -2397,14 +2559,44 @@ def flat_pool_for(light_paths, flat_paths, gain) -> list:
     try:
         from configs import config
         root = (config.data().get("calibration") or {}).get("flat_root")
-        filt = str(fits.getheader(Path(light_paths[0])).get("FILTER", "")).strip()
+        filt = filter_name or (str(fits.getheader(Path(light_paths[0])).get("FILTER", "")).strip()
+                               if light_paths else "")
         if root and filt:
             more = flats_by_filter(Path(root)).get(filt, [])
-            _b, _d, more, _n = match_calibration(gain, [], [], more)
+            if gain is not None:
+                _b, _d, more, _n = match_calibration(gain, [], [], more)
             pool = _dedupe(pool + list(more or []))
     except Exception:
         _logger.exception("flat pool: could not read the flat root; using the given flats")
     return pool
+
+
+_FLAT_FOR_LIGHT_MEMO: dict = {}
+
+
+def flat_npy_for_light(path, cal: Optional[CalibrationSet]):
+    """The master flat for one light under *cal*: its night's nearest sound
+    flat session out of cal.flat_pool, built (and cached) on first use, or
+    cal.flat_npy when there is no pool, no dated folder, or the build fails."""
+    if cal is None:
+        return None
+    if not cal.flat_pool or path is None:
+        return cal.flat_npy
+    night = _night_of(path, "LIGHT")
+    if night is None:
+        return cal.flat_npy
+    key = (night, hash(cal.flat_pool), str(cal.bias_npy), str(cal.dark_npy))
+    if key not in _FLAT_FOR_LIGHT_MEMO:
+        npy = None
+        try:
+            matched, _rej = choose_flat_sets([path], [Path(p) for p in cal.flat_pool])
+            fs = matched.get(Path(path))
+            if fs:
+                npy = build_master_flat_npy(list(fs), cal, "night")
+        except Exception:
+            _logger.exception("flat for %s: falling back to the one master", night)
+        _FLAT_FOR_LIGHT_MEMO[key] = npy
+    return _FLAT_FOR_LIGHT_MEMO[key] or cal.flat_npy
 
 
 def newest_flat_sets(paths: list[Path], n: int) -> list[Path]:

@@ -570,8 +570,20 @@ Since 2026-09-25 the conductor decides both invariants (ADR 0014): every roof fi
   pool is every session of the filter under `flat_root` at the stack's gain,
   not only the newest sets it was handed), a tie goes to the later session, a
   session under 5 frames is no candidate, and `info["flat_sets"]` records
-  night -> session. Only `stack()` does this: the convergence curve, the light
-  curve and the movie still take one master (`calibration_from_config`).
+  night -> session. **Nothing averages sessions any more (same day, the
+  owner's call):** `calibration_from_config(filter, like=lights)` attaches the
+  pool to the `CalibrationSet` (`flat_pool`) and `_load_calibrated` /
+  `_apply_calibration(path=)` divide each frame by its own night's master
+  (`flat_npy_for_light`; the convergence curve, the light curve, the movie),
+  `flat_npy` staying as the fallback for a frame outside a dated folder or a
+  call that names no light. **A session is checked before it is trusted
+  (`choose_flat_sets`, `flat_set_verdict`):** read on three of its frames,
+  it is passed over, and the night goes to the next nearest, when its median
+  is outside 3000-58000 ADU, more than 1 % of it is at full scale, or its
+  illumination on an 8 x 12 grid differs from BOTH neighbouring sessions by
+  more than 2 % while they agree (real sessions agree to 0.1 %; a moved dust
+  mote does not show on that grid); `info["flat_sets_rejected"]` says why.
+  The quality gate's vignette map still reads the one master (a coarse grid).
 
   Flats live per session as `<flat_root>/<date>/FLAT` with every filter mixed
   together, so they are grouped by FITS `FILTER` header rather than by directory

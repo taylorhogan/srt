@@ -155,7 +155,8 @@ def compute_dso_convergence(dso_name: str, image_dir: Path) -> dict[str, dict]:
             if aside:
                 _logger.info("%s %s: %d frame(s) at another gain than %s set aside",
                              dso_name, fname, len(aside), stacker.gain_label(_gain))
-            calibration = stacker.calibration_from_config(fname, like=paths[0])
+            # the whole list: each night's flat master is built here, once
+            calibration = stacker.calibration_from_config(fname, like=paths)
             measure: dict = {}
             counts, resid, slope_pct, final_rmse_pct = stacker.convergence_curve(
                 paths, filter_name=fname, calibration=calibration, measure=measure)

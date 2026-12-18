@@ -550,7 +550,7 @@ def solve_frame(path: Path, near, astap_exe: str, progress_cb=None, cal=None):
     if cal is not None:
         from stacking import stacker
         exp = float(hdr.get("EXPTIME", 0) or 0) or None
-        data = stacker._apply_calibration(raw.copy(), cal, exp)
+        data = stacker._apply_calibration(raw.copy(), cal, exp, path=path)
     return Solved(data, hdr, wcs, raw)
 
 
