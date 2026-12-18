@@ -107,3 +107,20 @@ def test_delete_removes_logs_and_tidies(tmp_path, monkeypatch):
     assert (n, freed, failed) == (1, 5, [])
     assert not (tmp_path / "m13").exists()                    # emptied dirs tidied
     assert "a.fits" in (tmp_path / "local" / la.PURGE_LOG_NAME).read_text()
+
+
+def test_a_completed_target_goes_after_the_shorter_wait():
+    # 2026-12-18: completed + 14 idle days is enough; any other status waits 90.
+    done = [rec("ngc1055", "a.fits", 17)]
+    just = [rec("ic405", "b.fits", 5)]
+    conv = [rec("ngc7790", "c.fits", 31)]
+    wait = [rec("ngc2371", "d.fits", 22)]
+    allr = done + just + conv + wait
+    q = {"ngc1055": "completed", "ic405": "completed", "ngc7790": "converged", "ngc2371": "waiting"}
+    p = la.plan(allr, manifest(allr), NOW, queue_status=q, completed_keep_days=14)
+    assert [r["rel"] for r in p["deletable"]] == [done[0]["rel"]]
+    # without the rule (the default of plan) nothing under 90 days goes
+    assert la.plan(allr, manifest(allr), NOW, queue_status=q)["deletable"] == []
+    # and a completed frame the Spark lacks still stays
+    assert la.plan(allr, manifest(just), NOW, queue_status=q, completed_keep_days=14)["deletable"] == []
+    assert "completed targets: 14+" in la.describe(p, 90, go=False, completed_keep_days=14)

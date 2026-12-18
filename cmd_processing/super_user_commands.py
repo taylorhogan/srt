@@ -7348,7 +7348,8 @@ def purge_cmd(words: list[str], account: str) -> None:
                            cfg["disk"]["flat_keep_sets"] (3)
         purge bad        — dry run: rejected frames (`bad`) marked > 30 days ago
         purge bad go     — actually delete them
-        purge lights [dso] [go] — raw lights idle 90+ days whose SHA-256 matches
+        purge lights [dso] [go] — raw lights idle 90+ days (14+ for a completed
+                           target) whose SHA-256 matches
                            the Spark's copy (utils/light_archive); dry run
                            unless go
 
@@ -7382,7 +7383,8 @@ def _purge_lights_run(words: list[str]) -> None:
     """`purge lights [dso] [go]`: raw light frames the Spark provably holds.
 
     utils/light_archive: a frame goes only when the Spark's manifest has the
-    same SHA-256 and its target has been idle disk.light_keep_days (90). Dry
+    same SHA-256 and its target has been idle disk.light_keep_days (90), or
+    disk.light_keep_days_completed (14) once the queue says completed. Dry
     run unless `go`; unverified frames are never touched. First run on a
     target hashes its frames here (cached afterwards), so it can take minutes.
     """
@@ -7398,16 +7400,19 @@ def _purge_lights_run(words: list[str]) -> None:
         "Checking light frames against the Spark's copy%s (first run hashes them; may take minutes)..."
         % (" for " + only if only else ""))
     p, keep = light_archive.survey(cfg, only=only, progress=social_server.post_social_message)
+    done_keep = float((cfg.get("disk") or {}).get(
+        "light_keep_days_completed", light_archive.COMPLETED_KEEP_DAYS))
     if go and p["deletable"] and not p["refused"]:
         n, freed, failed = light_archive.delete(p["deletable"], Path(cfg["nina"]["image_dir"]))
-        msg = light_archive.describe(p, keep, go=True)
+        msg = light_archive.describe(p, keep, go=True, completed_keep_days=done_keep)
         msg += "\nRemoved %d frames, %.1f GB; logged to local/%s." % (
             n, freed / 1e9, light_archive.PURGE_LOG_NAME)
         if failed:
             msg += "\n%d could not be removed, e.g. %s: %s" % (len(failed), failed[0][0], failed[0][1])
         social_server.post_social_message(msg)
         return
-    social_server.post_social_message(light_archive.describe(p, keep, go=False))
+    social_server.post_social_message(
+        light_archive.describe(p, keep, go=False, completed_keep_days=done_keep))
 
 
 def _purge_bad_run(words: list[str]) -> None:

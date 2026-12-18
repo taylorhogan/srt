@@ -403,7 +403,8 @@ HELP: dict[str, dict] = {
                     "option of epoch-matched flats. 'purge bad' does the same for "
                     "frames `bad` rejected, once they were marked more than 30 days "
                     "ago (dab restores one until then). 'purge lights' lists raw "
-                    "light frames of targets idle 90+ days and deletes, with 'go', "
+                    "light frames of targets idle 90+ days (14+ once completed) "
+                    "and deletes, with 'go', "
                     "only those whose SHA-256 matches the Spark's copy (its daily "
                     "manifest); anything unverified stays, and the Spark keeps "
                     "its copy. Name a target to limit it."),

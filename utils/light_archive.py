@@ -11,7 +11,10 @@ local/spark_light_manifest.json here. A frame here is deletable only when
 
   * the manifest lists the same relative path with the SAME SHA-256 as the
     file on this disk (size alone is not proof),
-  * its target has had no new light frame for disk.light_keep_days (90), and
+  * its target has had no new light frame for disk.light_keep_days (90), or
+    for disk.light_keep_days_completed (14) when the queue says `completed`
+    (2026-12-18, the owner's call with 147 GB free: a published target's
+    frames are only ever read again on the Spark), and
   * the manifest is fresh (disk.light_manifest_max_age_days, 3) -- an old one
     may predate files the Spark has since lost.
 
@@ -28,6 +31,7 @@ from pathlib import Path
 from typing import Optional
 
 LIGHT_KEEP_DAYS = 90.0
+COMPLETED_KEEP_DAYS = 14.0
 MANIFEST_MAX_AGE_DAYS = 3.0
 MANIFEST_NAME = "spark_light_manifest.json"
 HASH_CACHE_NAME = "light_hash_cache.json"
@@ -45,10 +49,21 @@ def manifest_age_days(manifest: dict, now: float) -> Optional[float]:
     return (now - t) / 86400.0
 
 
+def is_eligible(idle_days: float, status: Optional[str], keep_days: float,
+                completed_keep_days: Optional[float]) -> bool:
+    """A target's frames may be considered: idle past the limit, or `completed`
+    in the queue and idle past the shorter one (None = no such rule). Pure."""
+    if idle_days >= keep_days:
+        return True
+    return (completed_keep_days is not None and status == "completed"
+            and idle_days >= completed_keep_days)
+
+
 def plan(local: list, manifest: Optional[dict], now: float,
          keep_days: float = LIGHT_KEEP_DAYS,
          manifest_max_age_days: float = MANIFEST_MAX_AGE_DAYS,
-         queue_status: Optional[dict] = None, only: Optional[str] = None) -> dict:
+         queue_status: Optional[dict] = None, only: Optional[str] = None,
+         completed_keep_days: Optional[float] = None) -> dict:
     """What may go, and why everything else stays. Pure.
 
     *local*: [{"rel", "target", "size", "mtime", "sha256" (None = not hashed)}]
@@ -79,7 +94,8 @@ def plan(local: list, manifest: Optional[dict], now: float,
              "last_frame": datetime.fromtimestamp(last).strftime("%Y-%m-%d"),
              "idle_days": idle, "queue": queue_status.get(target.lower()),
              "verified": 0, "verified_bytes": 0, "missing": 0, "mismatch": 0,
-             "eligible": idle >= keep_days}
+             "eligible": is_eligible(idle, queue_status.get(target.lower()), keep_days,
+                                     completed_keep_days)}
         out["targets"][target] = t
         if not t["eligible"]:
             continue
@@ -101,12 +117,15 @@ def plan(local: list, manifest: Optional[dict], now: float,
     return out
 
 
-def describe(p: dict, keep_days: float, go: bool) -> str:
+def describe(p: dict, keep_days: float, go: bool,
+             completed_keep_days: Optional[float] = None) -> str:
     lines = []
     if p["refused"]:
         lines.append("Light purge refused: " + p["refused"])
     elig = {k: v for k, v in p["targets"].items() if v["eligible"]}
-    lines.append("Light frames idle %.0f+ days, checked against the Spark's copy:" % keep_days)
+    lines.append("Light frames idle %.0f+ days%s, checked against the Spark's copy:" % (
+        keep_days, "" if completed_keep_days is None
+        else " (completed targets: %.0f+)" % completed_keep_days))
     if not elig:
         lines.append("  none -- every target has a frame newer than that")
     for name, t in sorted(elig.items(), key=lambda kv: -kv[1]["bytes"]):
@@ -188,6 +207,7 @@ def survey(cfg: dict, only: Optional[str] = None, now: Optional[float] = None,
     disk = cfg.get("disk") or {}
     keep = float(disk.get("light_keep_days", LIGHT_KEEP_DAYS))
     max_age = float(disk.get("light_manifest_max_age_days", MANIFEST_MAX_AGE_DAYS))
+    done_keep = float(disk.get("light_keep_days_completed", COMPLETED_KEEP_DAYS))
     image_dir = Path(cfg["nina"]["image_dir"])
     manifest = _read_json(_local_dir() / MANIFEST_NAME, None)
     queue = {}
@@ -202,7 +222,8 @@ def survey(cfg: dict, only: Optional[str] = None, now: Optional[float] = None,
     last = {}
     for r in local:
         last[r["target"]] = max(last.get(r["target"], 0), r["mtime"])
-    eligible = {t for t, m in last.items() if (now - m) / 86400.0 >= keep
+    eligible = {t for t, m in last.items()
+                if is_eligible((now - m) / 86400.0, queue.get(t.lower()), keep, done_keep)
                 and (not only or t.lower() == only.lower())}
     # No usable manifest: plan() refuses regardless, so do not spend minutes
     # hashing frames that cannot be verified anyway.
@@ -231,7 +252,7 @@ def survey(cfg: dict, only: Optional[str] = None, now: Optional[float] = None,
         tmp.write_text(json.dumps(cache), encoding="utf-8")
         os.replace(tmp, cache_path)
     return plan(local, manifest, now, keep, max_age,
-                {k: v for k, v in queue.items()}, only), keep
+                {k: v for k, v in queue.items()}, only, completed_keep_days=done_keep), keep
 
 
 def delete(records: list, image_dir: Path) -> tuple:
