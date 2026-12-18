@@ -170,6 +170,27 @@ def build(date=None, mag_limit=MAG_LIMIT):
 RAIN_LOG = "local/rain_log.jsonl"
 
 
+def read_jsonl(path) -> list:
+    """Every line of a .jsonl file that parses, the rest skipped.
+
+    On 2026-12-15 the PC went down mid-append and came back with 132 NUL bytes
+    in front of one record of rain_log.jsonl; the one bad line among 36,000
+    made `seen` fail with "chart build failed" every time after. NULs are
+    stripped (the record behind them is whole), and a line that still does
+    not parse is left out."""
+    rows = []
+    with open(path, "rb") as fh:
+        for raw in fh:
+            line = raw.replace(b"\x00", b"").strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    return rows
+
+
 def all_nights(rows):
     """{evening_date: [(local_dt, row)]} for every night with solves."""
     out = {}
@@ -212,7 +233,7 @@ def rain_spans(night_key):
     try:
         from sentry.rain_detect import DEFAULTS
         thresh = DEFAULTS["rain_predict_pct"]
-        rows = [json.loads(l) for l in open(RAIN_LOG) if l.strip()]
+        rows = read_jsonl(RAIN_LOG)
     except OSError:
         return []
     wet = []
