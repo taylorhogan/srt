@@ -1,0 +1,77 @@
+"""Shift-and-stack finds a mover no single frame shows (2026-12-18)."""
+import math
+
+import pytest
+
+np = pytest.importorskip("numpy")
+pytest.importorskip("scipy")
+from photometry import shift_stack as ss  # noqa: E402
+
+
+def test_the_velocity_grid_is_an_annulus_on_a_square_lattice():
+    v = ss.velocity_grid(10, 2, min_rate=3)
+    r = np.hypot(v[:, 0], v[:, 1])
+    assert r.max() <= 10 and r.min() >= 3 and len(v) == len({tuple(x) for x in v})
+    assert [0.0, 0.0] not in v.tolist() and [10.0, 0.0] in v.tolist()
+    assert ss.grid_step(2.0, 3.0, smear=1.0) == 3.0
+
+
+def test_bins_and_shifts_do_not_wrap():
+    a = np.arange(16, dtype=np.float32).reshape(4, 4)
+    assert ss.bin_frame(a, 2).tolist() == [[2.5, 4.5], [10.5, 12.5]]
+    acc = np.zeros((4, 4), np.float32)
+    ss._add_shifted(acc, a, 3, 0)                 # acc[y, x] += a[y, x + 3]
+    assert acc[:, 0].tolist() == a[:, 3].tolist() and acc[:, 1:].sum() == 0
+
+
+def _night(n=16, shape=(120, 160), seed=1):
+    rng = np.random.default_rng(seed)
+    static = np.full(shape, 100.0, np.float32)
+    yy, xx = np.mgrid[:shape[0], :shape[1]]
+    for _ in range(25):                                         # stars
+        cx, cy, f = rng.uniform(5, shape[1] - 5), rng.uniform(5, shape[0] - 5), rng.uniform(500, 5000)
+        static += f * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * 1.3 ** 2)) / (2 * math.pi * 1.3 ** 2)
+    times = list(np.linspace(0.0, 2.0, n))
+    filters = ["L"] * n
+    frames = [static + rng.normal(0, 3.0, shape).astype(np.float32) for _ in range(n)]
+    return frames, times, filters
+
+
+def test_a_mover_below_any_single_frame_is_found_at_its_motion():
+    frames, times, filters = _night()
+    vel = (14.0, -8.0)                                          # px/hour
+    # peak 4.5 counts on a 3-count sky: 1.5 sigma a pixel in one frame
+    flux = 4.5 * 2 * math.pi * 1.3 ** 2
+    inj = ss.inject(frames, times, [1.0] * len(frames), 80.0, 60.0, vel, flux, fwhm_px=3.06, t0=1.0)
+    prep = ss.prepare(inj, times, filters, fwhm_px=3.0)
+    vels = ss.velocity_grid(20, 2.0, min_rate=3)
+    best, idx = ss.search(prep, vels, device="cpu")
+    found, _rej = ss.candidates(prep, best, idx, vels, threshold=7.0)
+    assert found, "nothing found"
+    c = found[0]
+    assert math.hypot(c["x"] - 80, c["y"] - 60) <= 2 and abs(c["vx"] - 14) <= 2 and abs(c["vy"] + 8) <= 2
+    assert c["snr"] > 9 and c["n_above"] >= 10
+    assert 0.6 * flux < c["flux"] < 1.4 * flux                  # the PSF-fitted flux comes back
+    # and with nothing injected, nothing is found
+    prep0 = ss.prepare(frames, times, filters, fwhm_px=3.0)
+    best0, idx0 = ss.search(prep0, vels, device="cpu")
+    assert ss.candidates(prep0, best0, idx0, vels, threshold=7.0)[0] == []
+
+
+def test_one_bright_frame_is_not_an_object():
+    assert "two frames" in ss.vet({"n": 12, "n_above": 9, "top2": 0.9})
+    assert "seen in" in ss.vet({"n": 20, "n_above": 5, "top2": 0.2})
+    assert "cover" in ss.vet({"n": 3, "n_above": 3, "top2": 0.4})
+    assert ss.vet({"n": 20, "n_above": 12, "top2": 0.2}) == ""
+
+
+def test_a_faint_mover_is_found_under_a_bright_ones_echoes():
+    frames, times, filters = _night(seed=3)
+    peak = 2 * math.pi * 1.3 ** 2
+    inj = ss.inject(frames, times, [1.0] * len(frames), 60.0, 40.0, (12.0, 6.0), 400 * peak, 3.06, t0=1.0)
+    inj = ss.inject(inj, times, [1.0] * len(frames), 110.0, 80.0, (-10.0, 14.0), 4.5 * peak, 3.06, t0=1.0)
+    prep = ss.prepare(inj, times, filters, fwhm_px=3.0)
+    vels = ss.velocity_grid(20, 2.0, min_rate=3)
+    found, _rej, _best = ss.find_all(prep, vels, threshold=7.0, device="cpu")
+    spots = sorted((round(c["x"] / 10), round(c["y"] / 10)) for c in found)
+    assert spots == [(6, 4), (11, 8)], [(c["x"], c["y"], c["snr"]) for c in found]
