@@ -42,7 +42,24 @@ NOISE_RATIO_MASK = 4.0        # a pixel this much noisier than the sky is masked
 # which in a sequence shot L, R, G, B reads as every bright star drifting
 # slowly). The temporal noise map alone misses a residual that is large in a
 # minority of frames. A mover crossing a star loses those frames, no more.
+# (Masking deeper costs real objects: at 6 a V 20.1 asteroid found at 12 was
+# lost. Faint light that stays put is caught by off_track_snr instead.)
 STATIC_MASK_SIGMAS = 12.0
+# A mover leaves: where it was an hour ago there is nothing now. Light that
+# is still there when the object should be elsewhere is not a mover (a
+# reflection ghost drifting with the pointing, docs/GHOST_REFLECTION.md, came
+# back as four or five slow objects on NGC 1055). Rejected when the signal
+# at its positions in the frames where it should be at least OFF_TRACK_FWHM
+# away is this share of its own.
+OFF_TRACK_FWHM = 2.0
+OFF_TRACK_MAX = 0.35
+# An asteroid is a point: stacked at its own motion, nothing is left 2.5 FWHM
+# from it. The ghost is a streak 50 px long that drifts as a whole, so the
+# off-track test passes it (it does leave) while a point on a ring around the
+# "object" is nearly as bright as the object. Rejected when the brightest of
+# 24 ring points has this share of the centre's S/N.
+RING_FWHM = 2.5
+RING_MAX = 0.4
 
 
 # --------------------------------------------------------------------------- pure
@@ -270,6 +287,38 @@ def track(prep: dict, x0: float, y0: float, vel) -> dict:
             "frames": [{"i": r[0], "x": r[1], "y": r[2], "snr": float(p)} for r, p in zip(rows, per)]}
 
 
+def off_track_snr(prep: dict, c: dict) -> Optional[float]:
+    """The stacked S/N at the object's positions in the frames where it should
+    NOT be there (it has moved at least OFF_TRACK_FWHM away), or None when the
+    object is too slow for any frame to qualify."""
+    num, den, t = prep["num"], prep["den"], prep["t"]
+    speed = math.hypot(c["vx"], c["vy"])
+    need = OFF_TRACK_FWHM * prep["fwhm_px"]
+    sn = sd = 0.0
+    for f in c.get("frames") or []:
+        for j in range(len(t)):
+            if speed * abs(t[j] - t[f["i"]]) < need:
+                continue
+            d = float(den[j, f["y"], f["x"]])
+            if d > 0:
+                sn += float(num[j, f["y"], f["x"]])
+                sd += d
+    return (sn / math.sqrt(sd)) if sd > 0 else None
+
+
+def ring_snr(prep: dict, c: dict, n_points: int = 24) -> float:
+    """The largest stacked S/N, at the object's own motion, on a ring
+    RING_FWHM x FWHM around it."""
+    r = RING_FWHM * prep["fwhm_px"]
+    best = 0.0
+    for k in range(n_points):
+        a = 2 * math.pi * k / n_points
+        tr = track(prep, c["x"] + r * math.cos(a), c["y"] + r * math.sin(a), (c["vx"], c["vy"]))
+        if tr["n"] >= VET_MIN_FRAMES:
+            best = max(best, tr["snr"])
+    return best
+
+
 def vet(tr: dict) -> str:
     """Why a track is not an object, or "". Pure."""
     if tr["n"] < VET_MIN_FRAMES:
@@ -316,6 +365,18 @@ def candidates(prep: dict, best: np.ndarray, idx: np.ndarray, velocities: np.nda
             rejected.append(c)
             continue
         if any(_same_object(c, k, prep["t"], tol) for k in kept):
+            continue
+        ring = ring_snr(prep, c)
+        c["ring_snr"] = ring
+        if ring > RING_MAX * c["snr"]:
+            c["why"] = "not a point: S/N %.1f beside it against %.1f on it" % (ring, c["snr"])
+            rejected.append(c)
+            continue
+        off = off_track_snr(prep, c)
+        c["off_track_snr"] = off
+        if off is not None and off > OFF_TRACK_MAX * c["snr"]:
+            c["why"] = "light stays where it has left (S/N %.1f off its track against %.1f on)" % (off, c["snr"])
+            rejected.append(c)
             continue
         # a bright mover's wrong-motion echoes cross its track in a few frames
         shadow = None

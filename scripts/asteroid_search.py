@@ -128,6 +128,60 @@ def solve_reference(cube, rows, b, work):
         return None, []
 
 
+def known_objects(ra_deg, dec_deg, mjd, half_deg=0.45, timeout=120, tries=2):
+    """JPL's small bodies near (ra, dec) at *mjd*, as seen from the Earth's
+    centre (the request carries the field and the time, never the site):
+    [{name, ra, dec, v, dra, ddec}] with rates in arcsec/hour, or None when
+    the service does not answer. A topocentric position differs by a few
+    arcseconds for a main-belt object."""
+    import re
+    import urllib.parse
+    import urllib.request
+    t = Time(mjd, format="mjd", scale="utc").strftime("%Y-%m-%d_%H:%M:%S")
+    h = ra_deg / 15.0
+    ra_s = "%02d-%02d-%02d" % (int(h), int(h * 60) % 60, int(round(h * 3600)) % 60)
+    a = abs(dec_deg)
+    dec_s = ("M" if dec_deg < 0 else "") + "%02d-%02d-%02d" % (int(a), int(a * 60) % 60, int(round(a * 3600)) % 60)
+    q = urllib.parse.urlencode({
+        "sb-kind": "a", "mpc-code": "500", "obs-time": t, "fov-ra-center": ra_s,
+        "fov-dec-center": dec_s, "fov-ra-hwidth": half_deg, "fov-dec-hwidth": half_deg,
+        "mag-required": "true", "two-pass": "true", "suppress-first-pass": "true", "req-elem": "false"})
+    doc = None
+    for k in range(tries):
+        try:
+            with urllib.request.urlopen("https://ssd-api.jpl.nasa.gov/sb_ident.api?" + q, timeout=timeout) as r:
+                doc = json.loads(r.read().decode())
+            break
+        except Exception as exc:          # noqa: BLE001
+            log("JPL did not answer (try %d): %s" % (k + 1, exc))
+    if doc is None:
+        return None
+    out = []
+    for row in doc.get("data_second_pass") or []:
+        try:
+            hh, mm, ss_ = row[1].split(":")
+            m = re.match(r"([+-])(\d+) (\d+)'([\d.]+)", row[2])
+            dec = (1 if m[1] == "+" else -1) * (int(m[2]) + int(m[3]) / 60.0 + float(m[4]) / 3600.0)
+            out.append({"name": row[0], "ra": 15.0 * (int(hh) + int(mm) / 60.0 + float(ss_) / 3600.0),
+                        "dec": dec, "v": float(row[6]), "dra": float(row[7]), "ddec": float(row[8])})
+        except Exception:                 # noqa: BLE001
+            continue
+    return out
+
+
+def match_known(obj: dict, known: list, max_sep=20.0, max_rate=6.0):
+    """The known object within *max_sep* arcsec moving within *max_rate*
+    arcsec/hour of *obj*, with its separation, or (None, None). Pure."""
+    best, best_sep = None, None
+    for k in known or []:
+        sep = 3600.0 * math.hypot((k["ra"] - obj["ra"]) * math.cos(math.radians(obj["dec"])),
+                                  k["dec"] - obj["dec"])
+        dv = math.hypot(k["dra"] - obj["dra_arcsec_h"], k["ddec"] - obj["ddec_arcsec_h"])
+        if sep <= max_sep and dv <= max_rate and (best_sep is None or sep < best_sep):
+            best, best_sep = k, sep
+    return best, best_sep
+
+
 def zero_point(prep, wcs, gaia, lo=14.0, hi=17.0):
     """(zp, n, scatter): Gaia G = zp - 2.5 log10(flux), flux being the matched
     filter's estimate on the reference filter's static sky, the same estimator
@@ -203,7 +257,11 @@ def main(argv=None):
     ap.add_argument("--max-rate", type=float, default=1.5, help="arcsec/minute")
     ap.add_argument("--min-rate", type=float, default=0.05, help="arcsec/minute")
     ap.add_argument("--fwhm", type=float, default=3.0, help="arcsec, for the matched filter")
-    ap.add_argument("--threshold", type=float, default=7.0)
+    ap.add_argument("--threshold", type=float, default=10.0,
+                    help="S/N to report; on NGC 1055 everything real was above 11 and at 7 "
+                         "the list was 1400 noise peaks")
+    ap.add_argument("--no-known", action="store_true",
+                    help="do not ask JPL which known asteroids are in the field")
     ap.add_argument("--smear", type=float, default=0.7, help="motion step, in FWHM over the run")
     ap.add_argument("--depth", action="store_true",
                     help="after the search, inject fake movers and report the magnitude reached")
@@ -250,6 +308,17 @@ def main(argv=None):
         if zp is not None:
             log("zero point %.2f from %d Gaia stars (scatter %.2f mag)" % (zp, zp_n, zp_sc))
     t0_mjd = mjd0 + prep["t0"] / 24.0
+    known = None
+    if wcs is not None and not args.no_known:
+        sv, sol = wcs["sv"], wcs["sol"]
+        hh, ww = cube.shape[1:]
+        cra, cdec = sv.pix_to_sky(sol, ww / 2.0, hh / 2.0)
+        known = known_objects(float(cra[0]), float(cdec[0]), t0_mjd)
+        if known is not None:
+            for k in known:
+                kx, ky = sv.sky_to_pix(sol, k["ra"], k["dec"])
+                k["x"], k["y"] = float(kx[0]), float(ky[0])
+                k["in_field"] = bool(0 <= k["x"] < ww and 0 <= k["y"] < hh)
     out = []
     for c in found:
         rate = math.hypot(c["vx"], c["vy"]) / to_px_h
@@ -267,11 +336,25 @@ def main(argv=None):
             ddec = (float(dec2[0]) - o["dec"]) * 3600.0
             o["dra_arcsec_h"], o["ddec_arcsec_h"] = dra, ddec
             o["pa_deg"] = math.degrees(math.atan2(dra, ddec)) % 360.0
+            if known is not None:
+                k, sep = match_known(o, known)
+                o["known"] = k["name"] if k else None
+                if k:
+                    o["known_v"], o["known_sep_arcsec"] = k["v"], sep
+                    k["found"] = True
         out.append(o)
         log("  S/N %6.1f  (%d, %d)  %.3f\"/min  seen in %d/%d frames%s" % (
             c["snr"], c["x"], c["y"], rate, c["n_above"], c["n"],
             ("  RA %.5f Dec %+.5f  PA %.0f" % (o["ra"], o["dec"], o["pa_deg"])) if "ra" in o else "")
-            + (("  mag %.1f" % o["mag"]) if "mag" in o else ""))
+            + (("  mag %.1f" % o["mag"]) if "mag" in o else "")
+            + (("" if known is None else "  = %s (V %.1f, %.1f\" off)" % (
+                o["known"], o["known_v"], o["known_sep_arcsec"]) if o.get("known") else "  NOT A KNOWN OBJECT")
+               if "ra" in o else ""))
+    if known is not None:
+        missed = sorted((k for k in known if k["in_field"] and not k.get("found")), key=lambda k: k["v"])
+        log("known asteroids in the field: %d, found %d; brightest missed: %s" % (
+            sum(k["in_field"] for k in known), sum(bool(k.get("found")) for k in known),
+            ", ".join("%s V %.1f" % (k["name"], k["v"]) for k in missed[:5]) or "none"))
     depth = None
     if args.depth and zp is not None:
         depth = depth_test(cube, rows, times, prep, vels, zp, args, to_px_h)
@@ -281,6 +364,7 @@ def main(argv=None):
         "dso": args.dso, "night": args.night, "bin": args.bin, "frames": len(rows), "span_h": span,
         "mjd_mid": t0_mjd, "motions": int(len(vels)), "threshold": args.threshold,
         "wcs": (wcs["sol"] if wcs else None), "objects": out, "zero_point": zp,
+        "known": known,
         "depth": ({str(m): list(v) for m, v in depth.items()} if depth else None),
         "rejected": [{k: v for k, v in r.items() if k != "frames"} for r in rejected[:50]]}, indent=1))
     np.save(work / ("best_b%d.npy" % args.bin), best)

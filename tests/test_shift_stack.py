@@ -75,3 +75,23 @@ def test_a_faint_mover_is_found_under_a_bright_ones_echoes():
     found, _rej, _best = ss.find_all(prep, vels, threshold=7.0, device="cpu")
     spots = sorted((round(c["x"] / 10), round(c["y"] / 10)) for c in found)
     assert spots == [(6, 4), (11, 8)], [(c["x"], c["y"], c["snr"]) for c in found]
+
+
+def test_light_that_stays_put_is_not_a_mover():
+    # a faint static streak along the trial motion: every frame has it, so a
+    # motion along it stacks, but it is still there after the "object" left
+    frames, times, filters = _night(seed=5)
+    n = len(frames)
+    yy, xx = np.mgrid[:120, :160]
+    streak = 4.0 * np.exp(-((xx - 80) ** 2) / (2 * 1.3 ** 2)) * ((yy > 30) & (yy < 90))
+    # it is not in the static median only if it differs frame to frame: shift it a pixel either way
+    withs = [f + np.roll(streak, (i % 3) - 1, axis=1).astype(np.float32) * (1.0 + 0.5 * (i % 2)) for i, f in enumerate(frames)]
+    prep = ss.prepare(withs, times, filters, fwhm_px=3.0)
+    vels = ss.velocity_grid(20, 2.0, min_rate=3)
+    found, rejected, _b = ss.find_all(prep, vels, threshold=7.0, device="cpu")
+    assert found == [], [(c["x"], c["y"], c["vx"], c["vy"], c["snr"]) for c in found]
+    assert any("stays" in r.get("why", "") or "not a point" in r.get("why", "") for r in rejected) or not rejected
+    c = {"x": 80, "y": 60, "vx": 0.0, "vy": 14.0, "snr": 10.0,
+         "frames": [{"i": i, "x": 80, "y": int(round(60 + 14.0 * prep["t"][i]))} for i in range(n)]}
+    assert ss.off_track_snr(prep, c) is not None
+    assert ss.off_track_snr(prep, dict(c, vx=0.0, vy=0.5)) is None       # too slow to have left
