@@ -82,6 +82,7 @@ def test_real_site_if_present():
     assert all(a["title"] and a["summary"] for a in out), \
         [a["id"] for a in out if not (a["title"] and a["summary"])]
     assert all(a["date"] for a in out if a["kind"] == "note")
-    # a few early notes are text only; everything in the gallery has a picture
+    # a few notes are text only (five early ones, and the asteroid search note
+    # of 2026-12-19 by the owner's choice); everything in the gallery has a picture
     assert all(a["image_url"] for a in out if a["kind"] == "image")
-    assert sum(1 for a in out if a["image_url"]) >= len(out) - 5
+    assert sum(1 for a in out if a["image_url"]) >= len(out) - 8
