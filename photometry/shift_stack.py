@@ -63,6 +63,22 @@ OFF_TRACK_MAX = 0.35
 # pointing and reads as a slow, bright mover (NGC 7790's 10 s series,
 # 2026-10-20: S/N 100 four rows from the bottom edge on two nights).
 EDGE_PX = 8
+# A saturated star's halo and spikes change shape through the night (seeing,
+# focus, the filter), and what is left of them after the fixed sky comes off
+# creeps along the halo's edge like a slow mover: NGC 2276, 2026-11-15, S/N
+# 12.8 in 40 of 53 frames, 15" from a saturated star, a point by the ring
+# test and with no light left behind. The glare zone is every blob of the
+# static mask at least GLARE_MIN_R px in equivalent radius, grown by
+# GLARE_PX; a track with more than GLARE_MAX_SHARE of its frames inside is
+# not an object. An asteroid crossing the zone on its way elsewhere is kept.
+GLARE_MIN_R = 5.0
+GLARE_PX = 10
+GLARE_MAX_SHARE = 0.5
+# A bright asteroid is its own blob: a filter with three frames has a fixed
+# sky that IS one of them at each pixel, so Megaira (S/N 4380) sat in its own
+# "glare" for 11 of 19 frames. The halo residuals are faint; the test is for
+# faint candidates only.
+GLARE_SNR_BELOW = 30.0
 RING_FWHM = 2.5
 RING_MAX = 0.4
 
@@ -187,6 +203,7 @@ def prepare(frames: list, times_h: list, filters: list, fwhm_px: float = 3.0,
         s_f = float(np.median([sigma[i] * scale[i] for i in by_f[f]]))      # this filter's own counts
         static |= np.nan_to_num(tf, nan=0.0) > STATIC_MASK_SIGMAS * s_f
     bad |= binary_dilation(static, iterations=max(2, int(round(fwhm_px))))
+    glare = glare_zone(static)
 
     k = gaussian_kernel(fwhm_px)
     k2 = (k * k).astype(np.float32)
@@ -221,7 +238,28 @@ def prepare(frames: list, times_h: list, filters: list, fwhm_px: float = 3.0,
     return {"num": num, "den": den, "t": t - t0, "t0": t0, "scale": scale, "sigma": sigma,
             "diff": diff, "var": var, "templates": templates, "ref_filter": ref_filter,
             "fwhm_px": float(fwhm_px), "filters": filters, "noise_ratio": ratio.astype(np.float32),
-            "masked": bad}
+            "masked": bad, "glare": glare}
+
+
+def glare_zone(static: np.ndarray, min_r: float = GLARE_MIN_R, grow: int = GLARE_PX) -> np.ndarray:
+    """The bright blobs of a static mask, grown by *grow* px. Pure."""
+    from scipy.ndimage import binary_dilation, label
+    lab, n = label(static)
+    if n == 0:
+        return np.zeros_like(static, dtype=bool)
+    area = np.bincount(lab.ravel())
+    big = area >= math.pi * min_r * min_r
+    big[0] = False
+    return binary_dilation(big[lab], iterations=int(grow))
+
+
+def glare_share(prep: dict, c: dict) -> float:
+    """The share of a track's frames that sit in a bright star's glare zone."""
+    g = prep.get("glare")
+    fr = c.get("frames") or []
+    if g is None or not fr:
+        return 0.0
+    return sum(1 for f in fr if g[f["y"], f["x"]]) / float(len(fr))
 
 
 def _shifts(vel: np.ndarray, t: np.ndarray) -> np.ndarray:
@@ -394,6 +432,12 @@ def candidates(prep: dict, best: np.ndarray, idx: np.ndarray, velocities: np.nda
         c["ring_snr"] = ring
         if ring > RING_MAX * c["snr"]:
             c["why"] = "not a point: S/N %.1f beside it against %.1f on it" % (ring, c["snr"])
+            rejected.append(c)
+            continue
+        share = glare_share(prep, c)
+        c["glare_share"] = share
+        if share > GLARE_MAX_SHARE and c["snr"] < GLARE_SNR_BELOW:
+            c["why"] = "in a bright star's glare for %d of %d frames" % (round(share * c["n"]), c["n"])
             rejected.append(c)
             continue
         off = off_track_snr(prep, c)

@@ -126,3 +126,18 @@ def test_a_mover_on_the_frames_edge_is_not_an_object():
     best, idx = ss.search(prep, vels, device="cpu")
     found, rej = ss.candidates(prep, best, idx, vels, threshold=7.0)
     assert found == [] and any("edge" in r["why"] for r in rej)
+
+
+def test_a_faint_track_in_a_bright_stars_glare_is_not_an_object():
+    static = np.zeros((80, 120), bool)
+    yy, xx = np.mgrid[:80, :120]
+    static[(yy - 40) ** 2 + (xx - 60) ** 2 <= 7 ** 2] = True        # a saturated star
+    static[10, 10] = static[10, 11] = True                          # an ordinary one: no zone
+    g = ss.glare_zone(static)
+    assert g[40, 60 + 15] and not g[40, 60 + 19] and not g[10, 14]
+    prep = {"glare": g}
+    beside = {"frames": [{"i": i, "x": 60 + 12, "y": 36 + i} for i in range(10)]}
+    crossing = {"frames": [{"i": i, "x": 20 + 8 * i, "y": 40} for i in range(10)]}
+    assert ss.glare_share(prep, beside) == 1.0                      # creeps along the halo's edge
+    assert ss.glare_share(prep, crossing) <= ss.GLARE_MAX_SHARE     # an asteroid passing through
+    assert ss.glare_share({}, beside) == 0.0
