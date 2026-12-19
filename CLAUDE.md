@@ -91,6 +91,20 @@ Admin push notifications go via **Pushover** (`utils/pushover.py`, rate-limited 
   five-position test on alpha Tri (copied to the PC's Sequences folder for 2026-11-20; the owner
   loads it, the conductor's rules apply) and `scripts/ghost_test_measure.py` reads the frames into
   the centre and magnification. The per-night mask pass in the stacker is proposed, not built.
+- **Asteroids in the night's own frames** (2026-12-18, not an autonomy item): `photometry/shift_stack.py`
+  stacks a night's broadband frames along every plausible motion on the Spark's GPU (the fixed sky
+  subtracted per filter, each frame's noise calibrated so a score of 1 is one sigma on any night;
+  vets: frames seen, two-frame share, point-like against a ring, light that stays behind, 8 px from
+  the frame's edge), `scripts/asteroid_search.py` runs one night and names what it finds from JPL's
+  `sb_ident` (field and time only are sent, geocentric; a crowded field the triangle solve refuses
+  is solved from the camera's known scale and angle), and `scripts/asteroid_nightly.py`, called at
+  the end of `morning_trigger`, searches every new night with 10 frames over an hour and files it
+  in `local/asteroids/ledger.json`: known, unknown, or unchecked when JPL did not answer (asked again
+  next run, never filed as unknown). One chat line a night; an unknown rings once at priority 0
+  only at S/N 10 or when it links to a second night (`cfg["asteroids"]`). The archive run of
+  2026-12-18 (65 nights, 17 targets): 18 known asteroids to V 20.6, 13 single-night unknowns at
+  S/N 8.0-9.3 (noise reaches 9.3, real ones start at 8.4: one night cannot tell them apart) and
+  one slow S/N 12.8 detection on NGC 2276 11-15 not yet looked at frame by frame.
 - **A stellar parallax** (2026-11-20, not an autonomy item; docs/PARALLAX_PLAN.md): a queue row with
   `"parallax": true` is a monitor like a light curve (advisor, auto-stop, registry, audit, board and the
   convergence refresh all read `auto_stop.is_monitor`): `parallax add <star>` queues one from

@@ -571,6 +571,14 @@ def main() -> int:
         warn_operator("Iris morning render FAILED (non-zero exit). No pictures this morning; "
                       "see local/spark_render/morning.log on the Spark.")
     write_last_run(date=today, disk=band, sync_ok=sync_ok, render_rc=0 if render_ok else 1)
+    # Last, and never part of the morning's verdict (2026-12-18): the new
+    # nights' broadband frames are searched for asteroids and the ledger in
+    # local/asteroids/ is brought up to date (scripts/asteroid_nightly.py,
+    # about 7 min a night on the GPU; cfg["asteroids"]["enabled"]).
+    try:
+        run_py("asteroid_nightly.py", "asteroid search")
+    except Exception as e:                      # noqa: BLE001
+        log(f"  asteroid search did not run: {e}")
     log("=== done")
     return 0 if render_ok else 1
 

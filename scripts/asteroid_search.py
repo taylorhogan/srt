@@ -98,6 +98,63 @@ def registered_cube(rows, b, work):
     return cube, kept
 
 
+# The camera's place on the sky is nearly fixed: 1.0505"/px at bin 4, sky
+# parity as stored, the frame turned -67 to -70 deg (and 180 from that after
+# a meridian flip). A field the triangle match cannot solve (the Milky Way:
+# IC 405, NGC 7640) is solved from that instead.
+PRIOR_SCALE_BIN1 = 0.26263          # arcsec per unbinned pixel
+PRIOR_ROTATION_DEG = -68.5
+PRIOR_FLIP = 1
+
+
+def solve_from_prior(xy, xi, eta, scale, ra0, dec0, rot0=PRIOR_ROTATION_DEG, flip=PRIOR_FLIP,
+                     rot_span=8.0, rot_step=0.25, reach=900.0, cell=6.0, min_match=12):
+    """Pixel -> sky from star positions *xy* (N,2) and a catalogue's tangent
+    plane (*xi*, *eta*, arcsec), knowing the scale and roughly the rotation:
+    for each trial rotation every star-catalogue offset is histogrammed and
+    the pointing error is the cell most pairs agree on. -> the same dict as
+    hubblev1_page.solve.solve, or None. Pure."""
+    from skimage.transform import SimilarityTransform
+    xy = np.asarray(xy, float)
+    dst = np.vstack([flip * np.asarray(xi, float), np.asarray(eta, float)]).T
+    if len(xy) < min_match or len(dst) < min_match:
+        return None
+    c = xy.mean(axis=0)
+    nb = int(2 * reach / cell)
+    best = None
+    for base in (rot0, rot0 + 180.0):
+        for rot in np.arange(base - rot_span, base + rot_span + 1e-9, rot_step):
+            r = math.radians(rot)
+            R = scale * np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
+            p = (xy - c) @ R.T
+            d = (dst[None, :, :] - p[:, None, :]).reshape(-1, 2)
+            hist, xe, ye = np.histogram2d(d[:, 0], d[:, 1], bins=nb, range=[[-reach, reach], [-reach, reach]])
+            # a peak that straddles a cell edge counts whole
+            h2 = hist[:-1, :-1] + hist[1:, :-1] + hist[:-1, 1:] + hist[1:, 1:]
+            i, j = np.unravel_index(int(np.argmax(h2)), h2.shape)
+            if best is None or h2[i, j] > best[0]:
+                best = (h2[i, j], R, np.array([xe[i + 1], ye[j + 1]]))
+    n, R, off = best
+    if n < min_match:
+        return None
+    tr = None
+    pred = (xy - c) @ R.T + off
+    for tol in (cell * 1.5, 4.0, 2.5):
+        dd = np.hypot(pred[:, None, 0] - dst[None, :, 0], pred[:, None, 1] - dst[None, :, 1])
+        j = np.argmin(dd, axis=1)
+        ok = dd[np.arange(len(xy)), j] < tol
+        if ok.sum() < min_match:
+            return None
+        tr = SimilarityTransform()
+        tr.estimate(xy[ok], dst[j[ok]])
+        pred = tr(xy)
+    res = tr(xy[ok]) - dst[j[ok]]
+    return {"M": tr.params.tolist(), "flip": flip, "n_match": int(ok.sum()),
+            "rms_arcsec": float(np.sqrt(np.mean(np.sum(res ** 2, axis=1)))), "ra0": ra0, "dec0": dec0,
+            "scale_arcsec_px": float(tr.scale), "rotation_deg": float(np.degrees(tr.rotation)),
+            "method": "prior"}
+
+
 def solve_reference(cube, rows, b, work):
     """Pixel (binned) -> sky for the cube's grid, from a Gaia match; None on failure."""
     try:
@@ -119,6 +176,14 @@ def solve_reference(cube, rows, b, work):
                 break
             except Exception as exc:      # noqa: BLE001
                 log("  solve at bin %d failed: %s" % (use_bin, exc))
+        if best is None or best.get("n_match", 0) < 12 or best.get("rms_arcsec", 9) > 1.5:
+            xy, _fl = sv.detect(tmpl, bin_=1, nmax=600)
+            cat = sorted((g for g in gaia if g["g"] is not None), key=lambda g: g["g"])[:1500]
+            xi, eta = sv.gnomonic([g["ra"] for g in cat], [g["dec"] for g in cat], ra0, dec0)
+            best = solve_from_prior(xy, xi, eta, PRIOR_SCALE_BIN1 * b, ra0, dec0)
+            if best is not None:
+                log("  solved from the camera's known scale and angle: %d stars, rms %.2f\", rotation %.1f"
+                    % (best["n_match"], best["rms_arcsec"], best["rotation_deg"]))
         if best is None:
             return None, gaia
         # solve() works in arcsec with its catalogue box at the unbinned scale: scale the pixels
@@ -180,6 +245,40 @@ def match_known(obj: dict, known: list, max_sep=20.0, max_rate=6.0):
         if sep <= max_sep and dv <= max_rate and (best_sep is None or sep < best_sep):
             best, best_sep = k, sep
     return best, best_sep
+
+
+def identify(result: dict, known=None) -> dict:
+    """Name a result's objects from JPL's list (asked here unless *known* is
+    given) and record the list; result["known"] stays None when JPL does not
+    answer, which is "not checked", never "unknown". In place, returned."""
+    from scripts.hubblev1_page import solve as sv
+    sol, shape = result.get("wcs"), result.get("shape")
+    if not sol or not shape:
+        return result
+    hh, ww = shape
+    if known is None:
+        cra, cdec = sv.pix_to_sky(sol, ww / 2.0, hh / 2.0)
+        known = known_objects(float(cra[0]), float(cdec[0]), result["mjd_mid"])
+    if known is None:
+        result["known"] = None
+        return result
+    for k in known:
+        kx, ky = sv.sky_to_pix(sol, k["ra"], k["dec"])
+        k["x"], k["y"] = float(kx[0]), float(ky[0])
+        k["in_field"] = bool(0 <= k["x"] < ww and 0 <= k["y"] < hh)
+        k.pop("found", None)
+    for o in result.get("objects") or []:
+        if "ra" not in o:
+            continue
+        k, sep = match_known(o, known)
+        o["known"] = k["name"] if k else None
+        o.pop("known_v", None)
+        o.pop("known_sep_arcsec", None)
+        if k:
+            o["known_v"], o["known_sep_arcsec"] = k["v"], sep
+            k["found"] = True
+    result["known"] = known
+    return result
 
 
 def zero_point(prep, wcs, gaia, lo=14.0, hi=17.0):
@@ -257,9 +356,10 @@ def main(argv=None):
     ap.add_argument("--max-rate", type=float, default=1.5, help="arcsec/minute")
     ap.add_argument("--min-rate", type=float, default=0.05, help="arcsec/minute")
     ap.add_argument("--fwhm", type=float, default=3.0, help="arcsec, for the matched filter")
-    ap.add_argument("--threshold", type=float, default=10.0,
-                    help="S/N to report; on NGC 1055 everything real was above 11 and at 7 "
-                         "the list was 1400 noise peaks")
+    ap.add_argument("--threshold", type=float, default=8.0,
+                    help="S/N to report, on the noise each frame's own filtered map shows; "
+                         "on NGC 1055 (11-15, 11-16) the faintest real asteroid is 8.4 and "
+                         "the strongest noise peak 7.8")
     ap.add_argument("--no-known", action="store_true",
                     help="do not ask JPL which known asteroids are in the field")
     ap.add_argument("--smear", type=float, default=0.7, help="motion step, in FWHM over the run")
@@ -308,17 +408,6 @@ def main(argv=None):
         if zp is not None:
             log("zero point %.2f from %d Gaia stars (scatter %.2f mag)" % (zp, zp_n, zp_sc))
     t0_mjd = mjd0 + prep["t0"] / 24.0
-    known = None
-    if wcs is not None and not args.no_known:
-        sv, sol = wcs["sv"], wcs["sol"]
-        hh, ww = cube.shape[1:]
-        cra, cdec = sv.pix_to_sky(sol, ww / 2.0, hh / 2.0)
-        known = known_objects(float(cra[0]), float(cdec[0]), t0_mjd)
-        if known is not None:
-            for k in known:
-                kx, ky = sv.sky_to_pix(sol, k["ra"], k["dec"])
-                k["x"], k["y"] = float(kx[0]), float(ky[0])
-                k["in_field"] = bool(0 <= k["x"] < ww and 0 <= k["y"] < hh)
     out = []
     for c in found:
         rate = math.hypot(c["vx"], c["vy"]) / to_px_h
@@ -336,18 +425,21 @@ def main(argv=None):
             ddec = (float(dec2[0]) - o["dec"]) * 3600.0
             o["dra_arcsec_h"], o["ddec_arcsec_h"] = dra, ddec
             o["pa_deg"] = math.degrees(math.atan2(dra, ddec)) % 360.0
-            if known is not None:
-                k, sep = match_known(o, known)
-                o["known"] = k["name"] if k else None
-                if k:
-                    o["known_v"], o["known_sep_arcsec"] = k["v"], sep
-                    k["found"] = True
         out.append(o)
+    result = {"dso": args.dso, "night": args.night, "bin": args.bin, "frames": len(rows), "span_h": span,
+              "mjd_mid": t0_mjd, "motions": int(len(vels)), "threshold": args.threshold,
+              "shape": [int(cube.shape[1]), int(cube.shape[2])],
+              "wcs": (wcs["sol"] if wcs else None), "objects": out, "zero_point": zp, "known": None}
+    if wcs is not None and not args.no_known:
+        identify(result)
+    known = result["known"]
+    for o in out:
+        rate = o["rate_arcsec_min"]
         log("  S/N %6.1f  (%d, %d)  %.3f\"/min  seen in %d/%d frames%s" % (
-            c["snr"], c["x"], c["y"], rate, c["n_above"], c["n"],
+            o["snr"], o["x"], o["y"], rate, o["frames_seen"], o["frames"],
             ("  RA %.5f Dec %+.5f  PA %.0f" % (o["ra"], o["dec"], o["pa_deg"])) if "ra" in o else "")
             + (("  mag %.1f" % o["mag"]) if "mag" in o else "")
-            + (("" if known is None else "  = %s (V %.1f, %.1f\" off)" % (
+            + (("  (JPL not asked)" if known is None else "  = %s (V %.1f, %.1f\" off)" % (
                 o["known"], o["known_v"], o["known_sep_arcsec"]) if o.get("known") else "  NOT A KNOWN OBJECT")
                if "ra" in o else ""))
     if known is not None:
@@ -360,13 +452,9 @@ def main(argv=None):
         depth = depth_test(cube, rows, times, prep, vels, zp, args, to_px_h)
         for m, (a, b_) in sorted(depth.items()):
             log("  mag %.1f: %d of %d recovered" % (m, a, b_))
-    (work / "result.json").write_text(json.dumps({
-        "dso": args.dso, "night": args.night, "bin": args.bin, "frames": len(rows), "span_h": span,
-        "mjd_mid": t0_mjd, "motions": int(len(vels)), "threshold": args.threshold,
-        "wcs": (wcs["sol"] if wcs else None), "objects": out, "zero_point": zp,
-        "known": known,
-        "depth": ({str(m): list(v) for m, v in depth.items()} if depth else None),
-        "rejected": [{k: v for k, v in r.items() if k != "frames"} for r in rejected[:50]]}, indent=1))
+    result["depth"] = {str(m): list(v) for m, v in depth.items()} if depth else None
+    result["rejected"] = [{k: v for k, v in r.items() if k != "frames"} for r in rejected[:50]]
+    (work / "result.json").write_text(json.dumps(result, indent=1))
     np.save(work / ("best_b%d.npy" % args.bin), best)
     log("wrote %s" % (work / "result.json"))
     return 0

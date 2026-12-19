@@ -95,3 +95,34 @@ def test_light_that_stays_put_is_not_a_mover():
          "frames": [{"i": i, "x": 80, "y": int(round(60 + 14.0 * prep["t"][i]))} for i in range(n)]}
     assert ss.off_track_snr(prep, c) is not None
     assert ss.off_track_snr(prep, dict(c, vx=0.0, vy=0.5)) is None       # too slow to have left
+
+
+def test_a_crowded_field_is_solved_from_the_cameras_known_scale_and_angle():
+    import math
+    from scripts import asteroid_search as a
+    rng = np.random.default_rng(3)
+    cat = rng.uniform(-1200, 1200, (900, 2))                    # tangent plane, arcsec
+    for rot in (-70.3, 111.2):                                  # as mounted, and after a flip
+        r = math.radians(rot)
+        R = 1.0505 * np.array([[math.cos(r), -math.sin(r)], [math.sin(r), math.cos(r)]])
+        t = np.array([37.0, -212.0])                            # the pointing error
+        pix = (cat - t) @ np.linalg.inv(R).T + np.array([1197.0, 798.0])
+        inside = (pix[:, 0] > 0) & (pix[:, 0] < 2394) & (pix[:, 1] > 0) & (pix[:, 1] < 1597)
+        xy = pix[inside][:400] + rng.normal(0, 0.2, (min(400, inside.sum()), 2))
+        xy = np.vstack([xy, rng.uniform(0, 1500, (60, 2))])     # stars the catalogue lacks
+        sol = a.solve_from_prior(xy, cat[:, 0], cat[:, 1], 1.0505, 10.0, 20.0)
+        assert sol is not None and sol["n_match"] > 200 and sol["rms_arcsec"] < 0.6
+        back = (np.array(sol["M"]) @ np.array([pix[inside][0][0], pix[inside][0][1], 1.0]))[:2]
+        assert np.hypot(*(back - cat[inside][0])) < 1.0
+    assert a.solve_from_prior(rng.uniform(0, 1500, (300, 2)), cat[:, 0], cat[:, 1], 1.0505, 0, 0) is None
+
+
+def test_a_mover_on_the_frames_edge_is_not_an_object():
+    frames, times, filters = _night()
+    flux = 9.0 * 2 * math.pi * 1.3 ** 2
+    inj = ss.inject(frames, times, [1.0] * len(frames), 80.0, 6.0, (14.0, 0.0), flux, fwhm_px=3.06, t0=1.0)
+    prep = ss.prepare(inj, times, filters, fwhm_px=3.0)
+    vels = ss.velocity_grid(20, 2.0, min_rate=3)
+    best, idx = ss.search(prep, vels, device="cpu")
+    found, rej = ss.candidates(prep, best, idx, vels, threshold=7.0)
+    assert found == [] and any("edge" in r["why"] for r in rej)

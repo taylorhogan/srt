@@ -58,6 +58,11 @@ OFF_TRACK_MAX = 0.35
 # off-track test passes it (it does leave) while a point on a ring around the
 # "object" is nearly as bright as the object. Rejected when the brightest of
 # 24 ring points has this share of the centre's S/N.
+# The last rows and columns of a registered frame are where its warp meets
+# its border: a fixed detector edge drifts against the stars with the
+# pointing and reads as a slow, bright mover (NGC 7790's 10 s series,
+# 2026-10-20: S/N 100 four rows from the bottom edge on two nights).
+EDGE_PX = 8
 RING_FWHM = 2.5
 RING_MAX = 0.4
 
@@ -195,6 +200,22 @@ def prepare(frames: list, times_h: list, filters: list, fwhm_px: float = 3.0,
         d = np.where(ok, diff[i], 0.0).astype(np.float32)
         num[i] = convolve(d * inv, k, mode="constant")
         den[i] = convolve(inv, k2, mode="constant")
+        # The pixel scatter is not the noise the matched filter sees. Binning
+        # and the registration's resampling correlate neighbours (x1.2 on
+        # every frame), and a filter with three frames has a template that IS
+        # one of them at each pixel, so a third of its residual is exactly
+        # zero and the MAD reads half the truth (x2.0). On NGC 1055 11-16
+        # (L 16, R 3, G 3, B 3) that made 1400 "objects" at S/N 10-14 out of
+        # noise. So each frame's noise is set from its own filtered map: the
+        # scatter of num / sqrt(den) over the field must be 1.
+        zi = (num[i] / np.sqrt(np.where(den[i] > 0, den[i], np.inf)))[::3, ::3]
+        zi = zi[den[i][::3, ::3] > 0]
+        m = _mad_sigma(zi) if zi.size > 100 else 1.0
+        m = float(m) if np.isfinite(m) and m > 0 else 1.0
+        num[i] /= m * m
+        den[i] /= m * m
+        v = v * (m * m)
+        sigma[i] *= m
         var[i] = np.where(ok, v, np.inf)
         diff[i] = np.where(ok, diff[i], np.nan)
     return {"num": num, "den": den, "t": t - t0, "t0": t0, "scale": scale, "sigma": sigma,
@@ -360,6 +381,9 @@ def candidates(prep: dict, best: np.ndarray, idx: np.ndarray, velocities: np.nda
              "n": tr["n"], "n_above": tr.get("n_above", 0), "top2": tr.get("top2", 1.0),
              "flux": tr.get("flux", 0.0), "frames": tr["frames"]}
         why = vet(tr)
+        edge = min(x, y, best.shape[1] - 1 - x, best.shape[0] - 1 - y)
+        if not why and edge < EDGE_PX:
+            why = "%d px from the frame's edge" % edge
         if why:
             c["why"] = why
             rejected.append(c)

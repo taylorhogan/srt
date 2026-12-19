@@ -665,6 +665,16 @@ class PublicConfig():
         # owner's choice). radius_km is the circle a pass must enter, query_nm
         # how far out the feed is asked (three minutes of warning for a jet),
         # cooldown_min one line per aircraft.
+        # Asteroids in the night's own frames (photometry/shift_stack,
+        # scripts/asteroid_nightly.py, 2026-12-18): after the Spark's morning
+        # render every new night with min_frames broadband frames over
+        # min_span_h hours is stacked along ~9000 trial motions; what moves is
+        # named from JPL's list (field and time only are sent) and filed in
+        # local/asteroids/ledger.json; one line per night in the chat.
+        # An object JPL does not list rings once (push_unknown, priority 0) when it
+        # is at push_min_snr or was seen on a second night.
+        "asteroids": {"enabled": True, "min_frames": 10, "min_span_h": 1.0, "post": True,
+                      "push_unknown": True, "push_priority": 0, "push_min_snr": 10.0},
         "overhead": {"enabled": True, "radius_km": 5.0, "query_nm": 15, "horizon_s": 90,
                      "cooldown_min": 30, "source": "https://api.adsb.lol/v2",
                      # an airline callsign's SCHEDULED route (origin, destination,
