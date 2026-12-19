@@ -120,3 +120,12 @@ def test_a_morning_already_on_record_is_not_run_twice():
     assert mt.run_decision(rec, today, record_min=905, frame_min=None).startswith("this morning")
     assert mt.record_age_min(rec, mt.dt.datetime(2026, 11, 22, 4, 17, 46)) == 905.0
     assert mt.record_age_min({}, mt.dt.datetime(2026, 11, 22)) is None
+
+
+def test_a_terminal_sessions_answer_is_read_without_its_escape_codes():
+    # 2026-12-19: the PC call that runs site_push needs a terminal session
+    # (Windows' ssh.exe hangs on a pipe without one), and a terminal answers
+    # with a window title, cursor codes and carriage returns around the text.
+    raw = "\x1b]0;C:\\WINDOWS\\system32\\conhost.exe\x07pushed 318c44b\r\n\x1b[?25l\x1b[2Jlive\x1b[m\r\n"
+    assert mt.strip_terminal(raw) == "pushed 318c44b\nlive\n"
+    assert mt.strip_terminal("") == "" and mt.strip_terminal(None) == ""

@@ -74,6 +74,7 @@ import base64
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -103,7 +104,7 @@ def log(msg: str) -> None:
         fh.write(line + "\n")
 
 
-def _ps(script: str, timeout: int = 60) -> str | None:
+def _ps(script: str, timeout: int = 60, tty: bool = False) -> str | None:
     """Run PowerShell on the observatory; None if it could not be reached.
 
     Sent as -EncodedCommand. ssh to this host lands in cmd.exe, which eats
@@ -113,12 +114,54 @@ def _ps(script: str, timeout: int = 60) -> str | None:
     no metacharacters, so nothing can be reinterpreted on the way.
     """
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
+    # tty: Windows' ssh.exe, started by a program in an ssh session that has
+    # no terminal, hangs before it connects whenever its stdin or stdout is
+    # that program's pipe (2026-12-19: site_push.py on the PC, which pipes the
+    # article list to the web host, never returned when called from here; in
+    # a session with a terminal the same call takes 0.3 s). -tt gives the
+    # session one; the terminal's escape codes are stripped from the answer.
+    if tty:
+        return _ps_tty(enc, timeout)
     try:
         r = subprocess.run(_SSH + [PC, "powershell", "-NoProfile", "-EncodedCommand", enc],
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def _ps_tty(enc: str, timeout: int) -> str | None:
+    """_ps in a session with a terminal. The terminal lives only while ssh's
+    stdin is open (an end-of-file there, which is what cron gives, ends the
+    session before the command has run), so stdin is a pipe held open until
+    the command exits and the answer is read from a file."""
+    import tempfile
+    with tempfile.TemporaryFile("w+", errors="replace") as out:
+        p = subprocess.Popen(_SSH + ["-tt", PC, "powershell", "-NoProfile", "-EncodedCommand", enc],
+                             stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            return None
+        finally:
+            try:
+                p.stdin.close()
+            except OSError:
+                pass
+        if rc != 0:
+            return None
+        out.seek(0)
+        return strip_terminal(out.read()).strip()
+
+
+_TERMINAL_CODES = re.compile(r"\x1b\][^\x07]*\x07|\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def strip_terminal(text: str) -> str:
+    """*text* without a terminal's escape sequences and carriage returns. Pure."""
+    return _TERMINAL_CODES.sub("", text or "").replace("\r", "")
 
 
 def flats_quiet_for() -> float | None:

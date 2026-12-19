@@ -106,7 +106,9 @@ def announce_on_pc(log: Callable[[str], None] = log) -> bool:
     site = r"C:\Users\iriso\Documents\development\taylorhogan.github.io"
     script = ("git -C '%s' pull -q --ff-only origin main; Set-Location '%s'; "
               "& '.venv\\Scripts\\python.exe' 'scripts\\site_push.py' --yes" % (site, mt.SRT))
-    out = mt._ps(script, timeout=400)
+    # tty: site_push pipes to ssh on the PC, which hangs in a session with no
+    # terminal (morning_trigger._ps).
+    out = mt._ps(script, timeout=400, tty=True)
     for line in (out or "").splitlines()[-8:]:
         log(f"  | {line}")
     return out is not None
