@@ -295,11 +295,11 @@ def build(args) -> int:
 
 
 def sky_anchored_blacks(subbed: dict, black_sigma: float, black_pct: float,
-                        log=print, gains=None) -> dict:
+                        log=print, gains=None, sky_surface=None) -> dict:
     """Lives in color_process now; kept here as the name every caller uses."""
     from stacking import color_process
     return color_process.sky_anchored_blacks(subbed, black_sigma, black_pct, log=log,
-                                             gains=gains)
+                                             gains=gains, sky_surface=sky_surface)
 
 
 def shared_from_raw(raw_info: dict) -> dict:
@@ -1084,7 +1084,8 @@ def routine(args) -> int:
         routine = {"blacks": auto["blacks"], "white": white, "soft": auto["softening"]}
     else:
         routine = {"blacks": sky_anchored_blacks(subbed_raw, args.black_sigma, opts["black_pct"], log,
-                                                 gains=raw_info.get("palette_gain")),
+                                                 gains=raw_info.get("palette_gain"),
+                                                 sky_surface=raw_info.get("sky_surface")),
                    "white": white, "soft": opts["softening"]}
     final_stretch = None
     stretch = routine
@@ -1135,7 +1136,11 @@ def routine(args) -> int:
     from stacking import stacker
 
     look = {"scnr": opts["scnr"], "saturation": args.saturation, "tone": tone,
-            "star_img": star_img, "star_mask": star_mask_arr}
+            "star_img": star_img, "star_mask": star_mask_arr,
+            "texture": float(getattr(args, "texture", 0.0) or 0.0)}
+    if look["texture"]:
+        log(f"texture: the broad glow dimmed by {look['texture']:g}, hue kept")
+    meta["texture"] = look["texture"] or None
 
     def emit(subbed, tag, star_layer=None):
         # HALRGB: R and L are the blended planes; HA is the raw Ha stack and
@@ -1291,7 +1296,7 @@ def synthetic_black(blacks: dict) -> dict:
 
 def compose_rgb(subbed: dict, blacks: dict, white: float, soft: float, *, scnr: float = 0.0,
                 saturation: float = 1.0, star_img=None, star_mask=None, tone=None,
-                star_weight=None) -> np.ndarray:
+                star_weight=None, texture: float = 0.0) -> np.ndarray:
     """The finished composite of one set on one stretch: R, G, B stretched,
     SCNR, lit by L (or by the synthetic L's sharpened/unsharpened ratio),
     chroma scaled about each pixel's luminance, the tone's finish
@@ -1326,6 +1331,9 @@ def compose_rgb(subbed: dict, blacks: dict, white: float, soft: float, *, scnr: 
         rgb = y + (rgb - y) * float(saturation)
     if tone:
         rgb = color_process.apply_tone(np.clip(np.nan_to_num(rgb), 0, 1), tone, scnr_done=scnr)
+    if texture:
+        # the broad glow dimmed, the hue kept (color_process.TEXTURE)
+        rgb = color_process.local_contrast(rgb, texture)
     if star_mask is not None:
         rgb = color_process.rgb_stars(np.clip(np.nan_to_num(rgb), 0, 1), star_img, star_mask)
     return np.clip(np.nan_to_num(rgb), 0, 1)
@@ -1462,6 +1470,10 @@ def main() -> int:
                          "independently-stretched look) or `Ha:0.4/O-III:1.5`; "
                          "measured on the raw set and pinned on the denoised and "
                          "learned composites. HOO/SHO/HSO only")
+    ap.add_argument("--texture", type=float, default=0.0,
+                    help="local contrast on the composed picture, 0..1: the luminance's broad "
+                         "glow dimmed by this share with the hue kept (color_process.TEXTURE); "
+                         "0 = off")
     ap.add_argument("--tone", default="", choices=("", "none", "hubble"),
                     help="the finish on a palette composite (color_process.TONE): "
                          "`hubble` takes the green out (SCNR), pulls the yellow-greens "

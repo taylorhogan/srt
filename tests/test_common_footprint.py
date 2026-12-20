@@ -18,13 +18,14 @@ np = pytest.importorskip("numpy")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 
-def test_coverage_box_is_the_well_covered_bounding_box():
+def test_coverage_box_is_the_well_covered_box():
     from stacking import stacker
     cov = np.zeros((40, 60), np.int32)
     cov[5:35, 8:50] = 10
     cov[20:25, 50:58] = 3                       # a corner only a few frames reached
     assert stacker.coverage_box(cov, 8) == (5, 35, 8, 50)
-    assert stacker.coverage_box(cov, 2) == (5, 35, 8, 58)
+    # a tab a sixth of the height is not the box's edge (bounding box until 2026-12-20: 8:58)
+    assert stacker.coverage_box(cov, 2) == (5, 35, 8, 50)
     assert stacker.coverage_box(cov, 11) is None
 
 
@@ -77,3 +78,23 @@ def test_a_cached_stacks_record_is_found_in_any_recipes_meta(tmp_path, monkeypat
     out.with_suffix(".json").write_text(json.dumps(side))
     assert R.stack_record("x", out) == side
     assert R.stack_record("x", tmp_path / "x_S-II_raw.npy") == {}
+
+
+def test_coverage_box_leaves_out_a_wedge_one_rotated_night_did_not_reach():
+    # IC 405, 2026-12-20: December's frames sat 3 degrees round from November's,
+    # so above a slanted line only November's frames covered the stack
+    from stacking import stacker
+    h, w = 300, 450
+    y, x = np.mgrid[:h, :w]
+    cov = np.full((h, w), 30, np.int32)                      # one month everywhere
+    cov += np.where((y > 14 - 0.05 * x) & (y < h - 2 - 0.05 * x), 43, 0).astype(np.int32)   # the other, rotated
+    y0, y1, x0, x1 = stacker.coverage_box(cov, 58)
+    well = cov >= 58
+    assert well[y0:y1, x0:x1].mean() > 0.99                  # the wedges are outside
+    assert (y1 - y0) * (x1 - x0) > 0.8 * h * w               # and little else is
+    bound = np.where(well.any(axis=1))[0]
+    assert y0 > bound[0]                                     # tighter than the bounding box
+    # a clean rectangle is its own box
+    cov = np.zeros((40, 60), np.int32)
+    cov[5:35, 8:50] = 10
+    assert stacker.coverage_box(cov, 8) == (5, 35, 8, 50)

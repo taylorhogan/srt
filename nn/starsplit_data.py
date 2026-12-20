@@ -98,7 +98,7 @@ def prepare_plane(plane: np.ndarray, name: str, out_dir: Path = PREPARED, log=pr
     from stacking import color_process, deblur
     out_dir.mkdir(parents=True, exist_ok=True)
     a = np.asarray(plane, dtype=np.float32)
-    sub = np.asarray(color_process._remove_gradient(a, mesh=4), dtype=np.float32)
+    sub = np.asarray(color_process._remove_gradient(a, mesh=4, object_floor=False), dtype=np.float32)
     mask, info = color_process.star_mask(
         sub, color_process.PALETTE_STAR_THRESH_SIGMA, color_process.PALETTE_STAR_MAX_NPIX,
         color_process.PALETTE_STAR_RADIUS_A, color_process.PALETTE_STAR_MAX_RADIUS_PX,

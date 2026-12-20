@@ -1713,15 +1713,44 @@ def cleanup_stale_spill_dirs(min_age_hours: float = 2.0) -> int:
     return freed
 
 
-def coverage_box(coverage: np.ndarray, min_cov: int):
-    """(y0, y1, x0, x1) bounding the pixels at least *min_cov* frames
-    covered, or None when no pixel is."""
+COVERAGE_EDGE_SHARE = 0.98     # every edge line of the box is this well covered
+
+
+def coverage_box(coverage: np.ndarray, min_cov: int, edge_share: float = COVERAGE_EDGE_SHARE):
+    """(y0, y1, x0, x1): a box INSIDE the pixels at least *min_cov* frames
+    covered, or None when no pixel is.
+
+    It starts as their bounding box and loses, one line at a time, whichever
+    edge row or column is least covered, until every edge is covered over
+    *edge_share* of its length. The bounding box alone kept a wedge only one
+    month's frames reached: IC 405's December frames sit 3 degrees round from
+    its November ones (the camera was reseated in between), so above their
+    slanted top edge the O-III stack was 30 frames of 73 at another sky level,
+    2.2 ADU bright over 200 rows, a blue band under the x6 palette gain
+    (2026-12-20). Dithers alone cost a few pixels; a rectangle is unchanged.
+    """
     well = coverage >= min_cov
     if not well.any():
         return None
     rows = np.where(well.any(axis=1))[0]
     cols = np.where(well.any(axis=0))[0]
-    return int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    y0, y1, x0, x1 = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    bound = (y0, y1, x0, x1)
+    while y1 - y0 > 1 and x1 - x0 > 1:
+        shares = (float(well[y0, x0:x1].mean()), float(well[y1 - 1, x0:x1].mean()),
+                  float(well[y0:y1, x0].mean()), float(well[y0:y1, x1 - 1].mean()))
+        worst = int(np.argmin(shares))
+        if shares[worst] >= edge_share:
+            return y0, y1, x0, x1
+        if worst == 0:
+            y0 += 1
+        elif worst == 1:
+            y1 -= 1
+        elif worst == 2:
+            x0 += 1
+        else:
+            x1 -= 1
+    return bound
 
 
 def stack(

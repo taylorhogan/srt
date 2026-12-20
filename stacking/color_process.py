@@ -950,6 +950,60 @@ def _stretch(chan: np.ndarray, black_pct: float, white: float,
 
 
 PLANE_CELLS = 16          # sky-surface fit: cells across the short axis
+# The sky surface may not go below the darkest sky in the frame (2026-12-20).
+# On a field the nebula fills, the clipped quadratic fits the NEBULA: on IC 405
+# Ha it peaked 12.5 ADU above the sky floor at the centre and dived to 4.4 ADU
+# BELOW the floor in the one corner of real sky, so the subtraction took two
+# thirds of the nebula and left that corner 4.7 ADU bright, a yellow glow as
+# bright as what was left of the object. A surface whose lowest point sits
+# more than SKY_SURFACE_MAX_DIVE pixel sigmas under the lowest cell median is
+# describing something that is not sky (survey of 81 cached stacks: IC 405
+# Ha 4.3, S-II 1.3, R 1.5, M33's four 1.2-4.7, Melotte 15 Ha 1.6; every other
+# stack under 0.8), and the field gets the floor plane instead
+# (sky_floor_plane): a tilted plane through its darkest cells, no curvature,
+# no mesh, no edge roll-off, no residual mesh, because all four read the
+# object as sky.
+SKY_SURFACE_MAX_DIVE = 1.0
+FLOOR_PLANE_START_PCT = 20.0      # the floor plane starts from the darkest fifth of the cells
+
+
+def _cell_medians(chan: np.ndarray, cells: int = PLANE_CELLS):
+    """(medians, x, y) of *cells* x (cells * aspect) cells; x, y are the cell
+    centres as 0..1 of the frame."""
+    h, w = chan.shape
+    c = max(16, min(h, w) // max(1, cells))
+    ny, nx = max(3, h // c), max(3, w // c)
+    sub = np.asarray(chan[: ny * c, : nx * c], dtype=np.float32).reshape(ny, c, nx, c)
+    med = np.nanmedian(np.nanmedian(sub, axis=3), axis=1)
+    yy, xx = np.mgrid[:ny, :nx]
+    return med, ((xx + 0.5) * c) / w, ((yy + 0.5) * c) / h
+
+
+def _surface_terms(X, Y, quadratic: bool = True):
+    t = [np.ones_like(X), X, Y] + ([X * X, X * Y, Y * Y] if quadratic else [])
+    return np.stack(t, axis=-1)
+
+
+def _evaluate_surface(coef: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    h, w = shape
+    Y, X = np.mgrid[:h, :w]
+    return (_surface_terms(X / w, Y / h, quadratic=len(coef) == 6) @ coef).astype(np.float32)
+
+
+def _sky_plane_fit(chan: np.ndarray, cells: int = PLANE_CELLS):
+    """(coef, cell medians, x, y) of the clipped quadratic sky_plane draws."""
+    med, cx, cy = _cell_medians(chan, cells)
+    keep = np.isfinite(med)
+    coef = np.zeros(6)
+    for _ in range(6):
+        coef, *_ = np.linalg.lstsq(_surface_terms(cx[keep], cy[keep]), med[keep], rcond=None)
+        res = med - _surface_terms(cx, cy) @ coef
+        s = 1.4826 * np.nanmedian(np.abs(res[keep] - np.nanmedian(res[keep]))) + 1e-9
+        new = np.isfinite(med) & (np.abs(res) < 2.5 * s)
+        if new.sum() < 12 or np.array_equal(new, keep):
+            break
+        keep = new
+    return coef, med, cx, cy
 
 
 def sky_plane(chan: np.ndarray, cells: int = PLANE_CELLS) -> np.ndarray:
@@ -959,26 +1013,59 @@ def sky_plane(chan: np.ndarray, cells: int = PLANE_CELLS) -> np.ndarray:
     to the fit and are clipped out of it; a sky slope (moonlight, haze, a
     light dome towards one horizon) and the residual vignetting dome are
     what it carries, out to the frame's edges. Returned at full size."""
+    coef, _, _, _ = _sky_plane_fit(chan, cells)
+    return _evaluate_surface(coef, chan.shape)
+
+
+def pixel_noise(chan: np.ndarray) -> float:
+    """The pixel noise from neighbour differences: structure-free, so a
+    nebula under it does not count."""
+    d = chan[:, 1:] - chan[:, :-1]
+    return 1.4826 * float(np.nanmedian(np.abs(d - np.nanmedian(d)))) / np.sqrt(2.0) + 1e-6
+
+
+def surface_dive(coef: np.ndarray, med: np.ndarray, noise: float) -> float:
+    """How far the fitted sky surface goes under the darkest cell of the
+    frame, in pixel sigmas (SKY_SURFACE_MAX_DIVE). The surface is read at the
+    four corners and the cell centres: a quadratic's extreme over a rectangle
+    is at a corner or inside."""
+    ny, nx = med.shape
+    yy, xx = np.mgrid[:ny, :nx]
+    X = np.concatenate([((xx + 0.5) / nx).ravel(), [0.0, 1.0, 0.0, 1.0]])
+    Y = np.concatenate([((yy + 0.5) / ny).ravel(), [0.0, 0.0, 1.0, 1.0]])
+    low = float(np.min(_surface_terms(X, Y, quadratic=len(coef) == 6) @ coef))
+    return (float(np.nanmin(med)) - low) / max(noise, 1e-6)
+
+
+def sky_floor_plane(chan: np.ndarray, cells: int = PLANE_CELLS,
+                    noise: Optional[float] = None) -> tuple[np.ndarray, dict]:
+    """The sky under a field the object fills: a tilted plane (no curvature)
+    through the darkest cells. Starts from the darkest FLOOR_PLANE_START_PCT
+    of the cell medians and keeps, at every pass, the cells at or under the
+    plane plus one scatter above it, so light above the floor never pulls it
+    up and the plane cannot bend down into a corner. Returns (plane, info)."""
+    med, cx, cy = _cell_medians(chan, cells)
+    ok = np.isfinite(med)
+    noise = pixel_noise(chan) if noise is None else noise
     h, w = chan.shape
     c = max(16, min(h, w) // max(1, cells))
-    ny, nx = max(3, h // c), max(3, w // c)
-    sub = np.asarray(chan[: ny * c, : nx * c], dtype=np.float32).reshape(ny, c, nx, c)
-    med = np.nanmedian(np.nanmedian(sub, axis=3), axis=1)
-    yy, xx = np.mgrid[:ny, :nx]
-    cx, cy = ((xx + 0.5) * c) / w, ((yy + 0.5) * c) / h          # 0..1, keeps the fit conditioned
-    terms = lambda X, Y: np.stack([np.ones_like(X), X, Y, X * X, X * Y, Y * Y], axis=-1)
-    keep = np.isfinite(med)
-    coef = np.zeros(6)
-    for _ in range(6):
-        coef, *_ = np.linalg.lstsq(terms(cx[keep], cy[keep]), med[keep], rcond=None)
-        res = med - terms(cx, cy) @ coef
-        s = 1.4826 * np.nanmedian(np.abs(res[keep] - np.nanmedian(res[keep]))) + 1e-9
-        new = np.isfinite(med) & (np.abs(res) < 2.5 * s)
-        if new.sum() < 12 or np.array_equal(new, keep):
+    cell_noise = 3.0 * 1.2533 * noise / c            # three sigmas of a c x c median
+    keep = ok & (med <= np.nanpercentile(med[ok], FLOOR_PLANE_START_PCT))
+    coef = np.array([float(np.nanmin(med[ok])), 0.0, 0.0])
+    for _ in range(10):
+        if keep.sum() < 6:
+            break
+        coef, *_ = np.linalg.lstsq(_surface_terms(cx[keep], cy[keep], False), med[keep], rcond=None)
+        res = med - _surface_terms(cx, cy, False) @ coef
+        s = max(1.4826 * float(np.median(np.abs(res[keep]))), cell_noise)
+        new = ok & (res < s)
+        if np.array_equal(new, keep):
             break
         keep = new
-    Y, X = np.mgrid[:h, :w]
-    return (terms(X / w, Y / h) @ coef).astype(np.float32)
+    plane = _evaluate_surface(coef, chan.shape)
+    corners = _surface_terms(np.array([0.0, 1.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0, 1.0]), False) @ coef
+    return plane, {"cells": int(keep.sum()), "of": int(ok.sum()),
+                   "tilt_adu": round(float(corners.max() - corners.min()), 3)}
 
 
 EDGE_BAND = 0.10          # edge roll-off: the outer tenth of each axis is corrected
@@ -1100,7 +1187,8 @@ def fine_residual_background(resid: np.ndarray, box_px: int = FINE_MESH_PX,
 
 
 def _remove_gradient(chan: np.ndarray, mesh: int = BG_MESH_FRACTION, fine: bool = True,
-                     info: Optional[dict] = None, name: Optional[str] = None) -> np.ndarray:
+                     info: Optional[dict] = None, name: Optional[str] = None,
+                     object_floor: bool = True) -> np.ndarray:
     """Subtract a coarse 2-D background model — vignetting and sky gradient.
 
     The sky's smooth surface goes first (sky_plane: a clipped quadratic), the
@@ -1114,13 +1202,40 @@ def _remove_gradient(chan: np.ndarray, mesh: int = BG_MESH_FRACTION, fine: bool 
     slope and the dome to the edges; the mesh then has only the local sky to
     model, which it does as before.
 
+    A field the object fills gets none of that (*object_floor*,
+    SKY_SURFACE_MAX_DIVE): when the fitted surface goes under the darkest sky
+    in the frame it has fitted the object, and the field gets the floor plane
+    alone (sky_floor_plane). The stage is recorded in info["sky_surface"] and,
+    as a skipped residual mesh, in info["fine_mesh"]. *object_floor* False is
+    the rule before 2026-12-20, kept for the star split, whose network was
+    trained on planes prepared that way and puts the background back.
+
     Falls back to a flat median subtraction if photutils is unavailable, which
     leaves the gradient in but never makes things worse.
     """
+    coef, med, _, _ = _sky_plane_fit(chan)
+    if object_floor:
+        noise = pixel_noise(chan)
+        dive = surface_dive(coef, med, noise)
+        if dive > SKY_SURFACE_MAX_DIVE:
+            plane, pinfo = sky_floor_plane(chan, noise=noise)
+            why = ("mostly object: the sky surface dips %.1f sigma under the darkest sky; "
+                   "floor plane through %d of %d cells, tilt %.2f ADU, nothing else removed"
+                   % (dive, pinfo["cells"], pinfo["of"], pinfo["tilt_adu"]))
+            _logger.info("Background %s: %s", name or "?", why)
+            if info is not None:
+                info.setdefault("sky_surface", {})[name or "?"] = {
+                    "rule": "floor_plane", "dive_sigma": round(dive, 2), **pinfo}
+                info.setdefault("fine_mesh", {})[name or "?"] = {
+                    "box_px": None, "object_fraction": None, "skipped": why}
+            return chan - plane
+        if info is not None:
+            info.setdefault("sky_surface", {})[name or "?"] = {
+                "rule": "quadratic", "dive_sigma": round(dive, 2)}
     try:
         from astropy.stats import SigmaClip
         from photutils.background import Background2D, SExtractorBackground
-        flat = chan - sky_plane(chan)
+        flat = chan - _evaluate_surface(coef, chan.shape)
         box = max(64, min(chan.shape) // max(1, mesh))
         bkg = Background2D(
             flat, box_size=box, filter_size=3,
@@ -2497,6 +2612,51 @@ def lift_sky(rgb: np.ndarray, grey: float, pct: float = TONE_SKY_PCT) -> tuple[n
     return np.clip(out, 0.0, 1.0), {"sky_in": sky_in, "pedestal": ped, "sky_out": sky_out}
 
 
+# --- texture: local contrast on the composed picture (2026-12-20) ----------
+# With the floor plane (SKY_SURFACE_MAX_DIVE) a field the nebula fills keeps
+# its broad glow, which is true and flat: IC 405's ridges, which the old
+# background removal had left standing on black by taking the glow (and two
+# thirds of the nebula) away, sat in a wash. The owner liked the new colour
+# and the old texture. This is that texture without the false background:
+# the luminance's smooth part (broader than TEXTURE_SCALE of the short side,
+# stars taken out first) is dimmed by *strength*, the result rescaled so the
+# bright end stays where it was, and R, G and B are multiplied by the same
+# ratio, so the hue does not move. It can darken a region; it cannot light
+# an empty one. Stars keep their own brightness. 0 (the default) is off.
+TEXTURE = 0.0
+TEXTURE_SCALE = 0.05              # the smooth part: a Gaussian this share of the short side
+TEXTURE_STAR_PX = 31              # a median this wide takes the stars out of the luminance
+TEXTURE_STAR_FULL = 0.15          # a pixel this far above the starless luminance is all star
+TEXTURE_MAX_LIFT = 1.6
+
+
+def local_contrast(rgb: np.ndarray, strength: float = TEXTURE,
+                   scale: float = TEXTURE_SCALE) -> np.ndarray:
+    """*rgb* (0..1, composed and stretched) with the broad glow dimmed by
+    *strength* (0..1) and the hue kept. See TEXTURE."""
+    k = float(np.clip(strength or 0.0, 0.0, 1.0))
+    if k <= 0:
+        return rgb
+    import cv2
+    a = np.clip(np.nan_to_num(np.asarray(rgb, dtype=np.float32)), 0.0, 1.0)
+    y = a @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    h, w = y.shape
+    size = TEXTURE_STAR_PX if min(h, w) >= 4 * TEXTURE_STAR_PX else 3
+    ys = cv2.medianBlur(np.round(y * 255).astype(np.uint8), size).astype(np.float32) / 255.0
+    f = max(1, min(h, w) // 360)
+    small = cv2.resize(ys, (max(1, w // f), max(1, h // f)), interpolation=cv2.INTER_AREA)
+    broad = cv2.GaussianBlur(small, (0, 0), max(1.0, scale * min(h, w) / f))
+    broad = cv2.resize(broad, (w, h), interpolation=cv2.INTER_CUBIC)
+    yn = np.clip(ys - k * broad, 0.0, None)
+    top, top_n = float(np.percentile(ys[::4, ::4], 99.5)), float(np.percentile(yn[::4, ::4], 99.5))
+    gain = top / top_n if top_n > 1e-4 else 1.0
+    ratio = np.clip(yn * gain / np.maximum(ys, 1e-3), 0.0, TEXTURE_MAX_LIFT)
+    ratio = cv2.GaussianBlur(ratio, (0, 0), 2.0)
+    star = np.clip((y - ys) / TEXTURE_STAR_FULL, 0.0, 1.0)
+    ratio = ratio * (1.0 - star) + star
+    return np.clip(a * ratio[:, :, None], 0.0, 1.0)
+
+
 def apply_tone(rgb: np.ndarray, tone, scnr_done: float = 0.0,
                info: Optional[dict] = None) -> np.ndarray:
     """The tone's finish on a composed, stretched image (TONE): SCNR (the rest
@@ -2676,7 +2836,8 @@ def compose(channels: dict[str, np.ndarray], black_pct: float = BLACK_PCT,
 
 def sky_anchored_blacks(subbed: dict[str, np.ndarray], black_sigma: float,
                         black_pct: float = BLACK_PCT, log=None,
-                        gains: Optional[dict] = None) -> dict[str, float]:
+                        gains: Optional[dict] = None,
+                        sky_surface: Optional[dict] = None) -> dict[str, float]:
     """Black point per channel, anchored to the sky rather than a percentile.
 
     A percentile is a *relative* rule, and anything that changes the pixel
@@ -2707,6 +2868,12 @@ def sky_anchored_blacks(subbed: dict[str, np.ndarray], black_sigma: float,
     where it was, and the scaled-up channel's raw noise clips harder below
     it, which the denoised and learned composites pinned to this black do
     not show.
+
+    *sky_surface* is _prepare's info["sky_surface"]: a channel whose
+    background was the floor plane (a field the object fills) has its sky at
+    0 by construction, and its median is the NEBULA. Read as sky, IC 405's Ha
+    and S-II blacks sat 5 ADU into the object while O-III's sat under its real
+    sky, and the sky came out blue (2026-12-20).
     """
     if black_sigma is None or black_sigma <= 0:
         return blacks_from(subbed, black_pct)
@@ -2724,6 +2891,8 @@ def sky_anchored_blacks(subbed: dict[str, np.ndarray], black_sigma: float,
     gains = gains or {}
     offset = black_sigma * max((sig / (float(gains.get(c, 1.0)) or 1.0)
                                 for c, (_, sig) in stats.items()), default=0.0)
+    floored = {c for c, v in (sky_surface or {}).items() if (v or {}).get("rule") == "floor_plane"}
+    stats = {c: ((0.0 if c in floored else med), sig) for c, (med, sig) in stats.items()}
     for c, (med, sig) in stats.items():
         out[c] = med - offset
         if log:

@@ -531,6 +531,39 @@ Since 2026-09-25 the conductor decides both invariants (ADR 0014): every roof fi
   `_prepare` records it per channel in `info["fine_mesh"]`; the morning log
   prints it and the meta carries it.
 
+  **A field the object fills gets a floor plane, not the sky surface
+  (2026-12-20, `color_process.SKY_SURFACE_MAX_DIVE`, `sky_floor_plane`).** On
+  IC 405 the clipped quadratic of `sky_plane` fitted the NEBULA: 12.5 ADU above
+  the sky floor at the centre and 4.4 ADU below it in the one corner of real
+  sky, so the subtraction took two thirds of the Ha and left that corner 4.7
+  ADU bright, a yellow glow in every SHO and a red one in HOO (not in the
+  stack, and not the missing gain-26 darks, which arrived the same night and
+  changed nothing visible). When the fitted surface dips more than 1.0 pixel
+  sigma under the darkest cell median, `_remove_gradient` removes only a
+  tilted plane through the darkest cells and skips the mesh, the edge
+  roll-off and the residual mesh (`info["sky_surface"]`, logged as a skipped
+  residual mesh). On the 81 cached stacks it triggers for IC 405 Ha, S-II and
+  R, M33's four broadband channels and Melotte 15 Ha; nothing else. Such a
+  channel's sky is 0 by construction, so `sky_anchored_blacks(sky_surface=)`
+  anchors its black there and not at its median, which is the nebula (the
+  first try put Ha's black 5 ADU into the object and the sky came out blue).
+  The star split keeps the old rule (`object_floor=False`): its network was
+  trained on planes prepared that way and puts the background back. **The
+  truer picture is flatter, and `--texture K` (off by default,
+  `color_process.local_contrast`) is the finish for it:** the luminance's
+  smooth part (a Gaussian 5 % of the short side, stars medianed out) dimmed
+  by K with R, G and B scaled together, so the hue stays; the owner's choice
+  on IC 405 SHO is `--texture 0.8 --soft 0.012`, tried on no other target yet.
+
+  **The coverage box is inside the well-covered area (2026-12-20,
+  `stacker.coverage_box`).** It was the bounding box of the pixels 80 % of
+  the frames reached; IC 405's December frames sit 3 degrees round from its
+  November ones (the camera was reseated in between), so above their slanted
+  edge the O-III stack was 30 frames of 73 at another sky level, a wedge 2.2
+  ADU bright and 200 rows deep, blue under the x6 palette gain. The box now
+  loses its least-covered edge line until every edge is 98 % covered. A stack
+  cached before this keeps its old box until `--force`.
+
   **Calibration matches the lights' camera gain (since 2026-10-24).** The
   QHY600M writes GAIN and OFFSET into every frame; the lights' majority
   (GAIN, OFFSET) is the stack's gain (`stacker.select_gain`), lights at any

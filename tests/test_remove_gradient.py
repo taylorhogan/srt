@@ -88,3 +88,73 @@ def test_edge_rolloff_is_taken_out_and_the_interior_is_untouched():
     with_edge = cp._edge_rolloff(mesh_only)
     inner = (slice(h // 2 - 10, h // 2 + 10), slice(w // 4, 3 * w // 4))
     assert abs(float(np.median(with_edge[inner]) - np.median(mesh_only[inner]))) < 0.1 * sigma
+
+
+def test_a_field_the_nebula_fills_keeps_its_nebula_and_its_dark_corner():
+    # IC 405 Ha, 2026-12-20: the quadratic fitted the nebula, dived 4.4 ADU under
+    # the sky in the one dark corner, and the subtraction left that corner as
+    # bright as the object while taking two thirds of the object
+    pytest.importorskip("photutils")
+    rng = np.random.default_rng(11)
+    h, w = 1200, 1800
+    y, x = np.mgrid[:h, :w]
+    sky = 20.0 + 1.5 * x / w                                           # a mild sky slope
+    neb = 18.0 * np.exp(-(((x - 0.42 * w) / (0.33 * w)) ** 2 + ((y - 0.55 * h) / (0.4 * h)) ** 2))
+    for cx, cy in ((300, 300), (700, 800), (1000, 500), (500, 1000)):  # structure: it is not a dome
+        neb += 6.0 * np.exp(-(((x - cx) ** 2 + (y - cy) ** 2) / (2 * 90.0 ** 2)))
+    frame = (sky + neb + rng.normal(0, 1.4, (h, w))).astype(np.float32)
+    info = {}
+    sub = cp._remove_gradient(frame, 4, info=info, name="Ha")
+    assert info["sky_surface"]["Ha"]["rule"] == "floor_plane"
+    assert info["fine_mesh"]["Ha"]["skipped"].startswith("mostly object")
+    corner = float(np.median(sub[:150, -200:]))
+    centre = float(np.median(sub[600:700, 700:800]))
+    assert abs(corner) < 1.0                                           # the dark corner stays dark
+    assert centre > 0.85 * float(np.median(neb[600:700, 700:800]))     # the nebula keeps its light
+    # the rule before: the corner glows and the nebula is thinned
+    old = cp._remove_gradient(frame, 4, object_floor=False)
+    assert float(np.median(old[600:700, 700:800])) < 0.7 * centre
+    # a galaxy on sky is untouched by the new rule
+    field = _field()[0]
+    info = {}
+    a = cp._remove_gradient(field, 4, info=info, name="L")
+    assert info["sky_surface"]["L"]["rule"] == "quadratic"
+    assert np.array_equal(a, cp._remove_gradient(field, 4, object_floor=False))
+
+
+def test_texture_dims_the_broad_glow_keeps_the_hue_and_lights_nothing():
+    pytest.importorskip("cv2")
+    h, w = 400, 600
+    y, x = np.mgrid[:h, :w]
+    glow = 0.35 * np.exp(-(((x - 250) / 260.0) ** 2 + ((y - 200) / 180.0) ** 2))   # broad
+    ridge = 0.4 * np.exp(-((y - 200 - 30 * np.sin(x / 40.0)) ** 2) / (2 * 4.0 ** 2)) * (x < 450)
+    lum = (glow + ridge).astype(np.float32)
+    rgb = np.dstack([lum * 0.8, lum * 1.0, lum * 0.3]).astype(np.float32)          # green-gold
+    rgb[60, 560] = 1.0                                                             # a star on empty sky
+    out = cp.local_contrast(rgb, 0.8)
+    assert np.array_equal(cp.local_contrast(rgb, 0.0), rgb)
+    off = (slice(190, 210), slice(470, 500))                                       # glow, no ridge
+    on = (200, 0)                                                                  # on the ridge
+    before = rgb[on][1] / rgb[off][..., 1].mean()
+    after = out[on][1] / max(out[off][..., 1].mean(), 1e-6)
+    assert after > 1.3 * before                                                    # the ridge stands out
+    assert abs(out[on][0] / out[on][1] - 0.8) < 0.02                               # the hue is kept
+    assert out[:40, -40:].max() <= rgb[:40, -40:].max() + 1e-6                     # an empty corner stays empty
+    assert out[60, 560, 1] > 0.9                                                   # the star keeps its light
+
+
+def test_a_floor_plane_channels_black_is_under_zero_not_under_its_nebula():
+    # IC 405 SHO, 2026-12-20: Ha's median is the nebula, 5 ADU above the sky the
+    # floor plane left at 0; a black anchored there clipped the object and the
+    # sky came out blue against O-III, whose black sat under its real sky
+    pytest.importorskip("sep")
+    rng = np.random.default_rng(5)
+    neb = (6.0 + rng.normal(0, 1.4, (300, 400))).astype(np.float32)        # object everywhere
+    sky = rng.normal(0, 1.4, (300, 400)).astype(np.float32)
+    subbed = {"R": sky.copy(), "G": neb, "B": sky.copy()}
+    plain = cp.sky_anchored_blacks(subbed, 0.5)
+    told = cp.sky_anchored_blacks(subbed, 0.5, sky_surface={"G": {"rule": "floor_plane"},
+                                                           "B": {"rule": "quadratic"}})
+    assert plain["G"] > 4.0
+    assert -1.5 < told["G"] < 0.0
+    assert told["R"] == plain["R"] and told["B"] == plain["B"]

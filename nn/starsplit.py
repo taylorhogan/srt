@@ -247,7 +247,7 @@ def split_frame(frame: np.ndarray, model=None, device: Optional[str] = None,
     finite = np.isfinite(a)
     fill = float(np.nanmedian(a)) if not finite.all() else 0.0
     a = np.where(finite, a, fill).astype(np.float32)
-    bg = a - np.asarray(color_process._remove_gradient(a, mesh=4), dtype=np.float32)
+    bg = a - np.asarray(color_process._remove_gradient(a, mesh=4, object_floor=False), dtype=np.float32)
     sub = a - bg
     _, scale = denoiser.normalise(sub)
     t = np.arcsinh(sub / scale).astype(np.float32)
