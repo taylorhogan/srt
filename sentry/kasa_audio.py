@@ -149,6 +149,10 @@ def capture_av(seconds, host=HOST):
     from sentry.sky_camera import credentials
 
     user, pw = credentials(config.data())
+    if host == HOST:
+        # The installed address; the camera is looked up by name if it moved.
+        from sentry import camera_host, kasa_state
+        host = camera_host.resolve(kasa_state.CAMERA_ALIAS, HOST)
     _stream_free.clear()
     try:
         with contextlib.redirect_stdout(io.StringIO()):

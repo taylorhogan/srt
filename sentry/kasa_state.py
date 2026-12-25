@@ -103,7 +103,8 @@ from utils import utils
 
 _logger = utils.set_logger()
 
-HOST = "192.168.87.65"
+HOST = "192.168.87.65"      # where it was installed; camera_host.resolve finds it if it moved
+CAMERA_ALIAS = "Iris cam"
 SNAP_PATH = "local/kasa_state_frame.jpg"
 SHUT_PATH = "local/roof_marker_shut.json"
 STAR_PATH = "local/roof_star_open.json"
@@ -192,10 +193,12 @@ def _grab(retries=RETRIES, timeout=20, wait_stream=True, enable_if_off=True):
         except Exception:  # noqa: BLE001 -- the wait is a courtesy, never a gate
             pass
     user, pw = credentials(config.data())
+    from sentry import camera_host
+    host = camera_host.resolve(CAMERA_ALIAS, HOST)
 
     def once():
         with contextlib.redirect_stdout(io.StringIO()):
-            ok = probe_kc_stream(HOST, user, pw, snapshot_path=SNAP_PATH, timeout=timeout)
+            ok = probe_kc_stream(host, user, pw, snapshot_path=SNAP_PATH, timeout=timeout)
         if ok:
             img = cv2.imread(SNAP_PATH)
             if img is not None and img.size:
