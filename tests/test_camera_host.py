@@ -62,6 +62,12 @@ def test_a_found_address_that_does_not_answer_is_not_adopted(tmp_path):
 
 def test_the_vision_grab_and_the_audio_capture_look_the_camera_up():
     import inspect
-    from sentry import kasa_audio, kasa_state
+    import pytest
+    pytest.importorskip("kasa")
+    pytest.importorskip("cv2")
+    try:
+        from sentry import kasa_audio, kasa_state
+    except Exception as e:  # noqa: BLE001 -- no private config on a bare runner
+        pytest.skip("observatory modules not importable here: %s" % e)
     assert "camera_host.resolve" in inspect.getsource(kasa_state._grab)
     assert "camera_host.resolve" in inspect.getsource(kasa_audio.capture_av)

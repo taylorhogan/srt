@@ -27,9 +27,25 @@ import socket
 import threading
 import time
 
-from utils import utils
+import logging
 
-_logger = utils.set_logger()
+
+class _Log:
+    """The project logger, fetched on first use: utils imports the Kasa
+    library, which a bare test runner does not have."""
+    _real = None
+
+    def __getattr__(self, name):
+        if _Log._real is None:
+            try:
+                from utils import utils
+                _Log._real = utils.set_logger()
+            except Exception:  # noqa: BLE001
+                _Log._real = logging.getLogger(__name__)
+        return getattr(_Log._real, name)
+
+
+_logger = _Log()
 
 CACHE_PATH = "local/camera_hosts.json"
 STREAM_PORT = 19443
