@@ -679,7 +679,11 @@ class PublicConfig():
                      "cooldown_min": 30, "source": "https://api.adsb.lol/v2",
                      # an airline callsign's SCHEDULED route (origin, destination,
                      # airline) from the adsbdb table; False leaves it out
-                     "routes": True, "route_source": "https://api.adsbdb.com/v0/callsign"},
+                     "routes": True, "route_source": "https://api.adsbdb.com/v0/callsign",
+                     # the Core2's aircraft page (cmd_processing/dash.read_air,
+                     # 2026-12-27): the nearest pass, only while nothing is
+                     # imaging; the feed is asked at most every display_poll_s
+                     "display": True, "display_poll_s": 30},
         # A ZWO Seestar on the house network (station mode): its pictures are
         # pulled off the SMB share it advertises, guest, no password
         # (scripts/seestar_pull.py). host is the mDNS name it registers;

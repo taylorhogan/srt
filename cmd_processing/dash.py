@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -929,6 +930,84 @@ def read_twilight(cfg: dict, now: datetime) -> Optional[dict]:
         return None
 
 
+# ------------------------------------------------ the aircraft passing over
+
+# While nothing is imaging the display gets one more page: the aircraft
+# passing over the roof (owner, 2026-12-27), the same pass control/overhead
+# logs in the chat. The feed is asked from here at most every display_poll_s
+# (the display polls every 30 s), with short timeouts, because this runs
+# inside the display's own request; a feed outage is no page.
+AIR_TIMEOUT_S = 4.0
+_AIR_CACHE = {"at": None, "page": None}
+_AIR_ROUTES: dict = {}
+
+
+def air_page(rec: dict, route: Optional[dict] = None) -> dict:
+    """The display's page for one pass (a control/overhead.passes record). Pure.
+
+    Short fields, already worded: the sketch only places them. "s" is the
+    seconds to the closest approach (negative once it is past), "km" that
+    closest distance, "el" how far up it stands now and "side" where."""
+    from control import overhead
+    cs, who = overhead.carrier(rec.get("flight"), rec.get("reg"))
+    if route and route.get("airline"):
+        who = route["airline"]
+    route = route or {}
+    t = rec.get("t_min_s")
+    emergency = rec.get("emergency") not in (None, "", "none")
+    return {"id": rec.get("hex") or cs,
+            "cs": cs[:8], "who": (who or "")[:24],
+            "ty": overhead.type_name(rec.get("type"))[:24],
+            "o": route.get("origin"), "d": route.get("destination"),
+            "oc": route.get("origin_city"), "dc": route.get("destination_city"),
+            "alt": int(round(rec["alt_ft"], -2)),
+            "kt": int(round(rec["gs_kt"])) if rec.get("gs_kt") else None,
+            "hd": overhead.compass(rec["track"]) if rec.get("track") is not None else None,
+            "el": int(round(rec["elevation_deg"])),
+            "side": overhead.compass(rec["bearing_from_site"]),
+            "km": round(float(rec["d_min_km"]), 1),
+            "s": int(round(t)) if t is not None else None,
+            "em": str(rec.get("squawk") or "EMERG") if emergency else None}
+
+
+def read_air(cfg: dict, live: Optional[dict], now_ts: Optional[float] = None, get=None,
+             route_get=None, cache: Optional[dict] = None, routes: Optional[dict] = None) -> Optional[dict]:
+    """The nearest pass over the roof as a page, or None: while imaging (the
+    feed is not even asked), with the page switched off, with nothing passing,
+    or when the feed did not answer. Never raises."""
+    if live is not None:
+        return None
+    cache = _AIR_CACHE if cache is None else cache
+    routes = _AIR_ROUTES if routes is None else routes
+    try:
+        from control import overhead
+        s = overhead.settings(cfg)
+        if not (s["enabled"] and s["display"]):
+            return None
+        now_ts = time.time() if now_ts is None else float(now_ts)
+        if cache.get("at") is not None and 0 <= now_ts - cache["at"] < s["display_poll_s"]:
+            return cache.get("page")
+        ac = overhead.fetch(s["lat"], s["lon"], s["query_nm"], timeout=AIR_TIMEOUT_S,
+                            source=s["source"], get=get)
+        recs = overhead.passes(ac, s["lat"], s["lon"], s["radius_km"], s["horizon_s"])
+        page = None
+        if recs:
+            rec = recs[0]                                   # the closest approach of them
+            route = (overhead.route_for(rec["flight"], routes, now_ts, get=route_get,
+                                        source=s["route_source"], timeout=AIR_TIMEOUT_S)
+                     if s["routes"] else None)
+            page = air_page(rec, route)
+            if len(routes) > 200:
+                kept = overhead.prune_routes(routes, now_ts)
+                routes.clear()
+                routes.update(kept)
+        cache["at"], cache["page"] = now_ts, page
+        return page
+    except Exception:  # noqa: BLE001 -- no page is a normal answer
+        _logger.debug("dash overhead failed", exc_info=True)
+        return None
+
+
 def build(cfg: dict) -> dict:
     """Gather everything and summarize. Blocking: call it off the event loop."""
     from iris import client as conductor
@@ -988,6 +1067,7 @@ def build(cfg: dict) -> dict:
     out["tw"] = read_twilight(cfg, now)
     out["cl"] = read_clouds(cfg, now)
     out["se"] = read_seeing(cfg, now)
+    out["air"] = read_air(cfg, live)
     # The sky camera's newest frame (?part=view); the display fetches the
     # picture only when this id changes.
     out["view"] = sky_view_info(view_frame(newest_sky_frame(_capture_dir(cfg)), read_seen())[0])

@@ -410,3 +410,73 @@ def test_the_flash_is_rain_and_an_open_roof_together():
         shut = dash.apply_rain_flash(_sum(roof=_roof(v)), True)
         assert shut["flash"] is None and "RAIN, ROOF OPEN" not in shut["alerts"]
     assert dash.apply_rain_flash(_sum(roof=None), True)["flash"] is None
+
+
+# ---- the aircraft page (2026-12-27) ----
+
+AIR_CFG = {"location": {"latitude": 42.0, "longitude": -71.0},
+           "overhead": {"radius_km": 5.0, "query_nm": 15, "horizon_s": 90}}
+AIR_FEED = {"ac": [
+    {"hex": "A1B2C3", "flight": "JBU1234 ", "r": "N123JB", "t": "A320", "lat": 42.01, "lon": -71.0,
+     "alt_baro": 31040, "gs": 449.6, "track": 225.0},
+    {"hex": "ffffff", "flight": "N55XY", "t": "C172", "lat": 42.2, "lon": -71.0,
+     "alt_baro": 3000, "gs": 100.0, "track": 0.0},                      # 22 km north, flying away
+    {"hex": "aaaaaa", "flight": "DAL9", "lat": 42.0, "lon": -71.0, "alt_baro": "ground"}]}
+AIR_ROUTE = {"response": {"flightroute": {
+    "origin": {"iata_code": "BOS", "municipality": "Boston"},
+    "destination": {"iata_code": "FLL", "municipality": "Fort Lauderdale"},
+    "airline": {"name": "JetBlue Airways"}}}}
+
+
+def test_air_page_is_the_pass_over_the_roof_with_its_route():
+    page = dash.read_air(AIR_CFG, None, now_ts=1000.0, get=lambda url: AIR_FEED,
+                         route_get=lambda url: AIR_ROUTE, cache={}, routes={})
+    assert page["id"] == "a1b2c3" and page["cs"] == "JBU1234"
+    assert page["who"] == "JetBlue Airways" and page["ty"]
+    assert (page["o"], page["d"], page["oc"], page["dc"]) == ("BOS", "FLL", "Boston", "Fort Lauderdale")
+    assert page["alt"] == 31000 and page["kt"] == 450 and page["hd"] == "SW"
+    assert page["side"] == "N" and page["el"] > 80 and page["km"] < 1.2
+    assert page["em"] is None
+
+
+def test_air_page_is_never_asked_for_while_imaging():
+    asked = []
+    live = {"dso": "ic1795", "filter": "Ha", "n": 3, "of": 12}
+    assert dash.read_air(AIR_CFG, live, get=lambda url: asked.append(url) or AIR_FEED, cache={}) is None
+    assert asked == []
+
+
+def test_air_page_is_none_with_nothing_passing_a_dead_feed_or_the_page_off():
+    far = {"ac": AIR_FEED["ac"][1:]}
+    assert dash.read_air(AIR_CFG, None, get=lambda url: far, cache={}, routes={}) is None
+
+    def dead(url):
+        raise OSError("no route to host")
+    assert dash.read_air(AIR_CFG, None, get=dead, cache={}, routes={}) is None
+    off = dict(AIR_CFG, overhead=dict(AIR_CFG["overhead"], display=False))
+    assert dash.read_air(off, None, get=lambda url: AIR_FEED, cache={}, routes={}) is None
+
+
+def test_air_feed_is_asked_once_per_poll_period():
+    calls, cache = [], {}
+
+    def get(url):
+        calls.append(url)
+        return AIR_FEED
+    no_table = lambda url: None                                         # noqa: E731
+    first = dash.read_air(AIR_CFG, None, now_ts=1000.0, get=get, route_get=no_table, cache=cache, routes={})
+    again = dash.read_air(AIR_CFG, None, now_ts=1020.0, get=get, route_get=no_table, cache=cache, routes={})
+    assert again == first and len(calls) == 1                            # inside 30 s: the cached page
+    dash.read_air(AIR_CFG, None, now_ts=1031.0, get=get, route_get=no_table, cache=cache, routes={})
+    assert len(calls) == 2
+
+
+def test_air_page_says_an_emergency_and_a_private_aircraft_has_no_route():
+    rec = {"hex": "abc123", "flight": "N55XY", "reg": "N55XY", "type": "C172", "alt_ft": 2950.0,
+           "gs_kt": None, "track": None, "d_min_km": 0.84, "t_min_s": -20.4,
+           "bearing_from_site": 92.0, "elevation_deg": 47.2, "squawk": "7700", "emergency": "general"}
+    page = dash.air_page(rec)
+    assert page["who"] == "private" and page["o"] is None and page["d"] is None
+    assert page["alt"] == 3000 and page["kt"] is None and page["hd"] is None
+    assert page["side"] == "E" and page["el"] == 47 and page["km"] == 0.8 and page["s"] == -20
+    assert page["em"] == "7700"

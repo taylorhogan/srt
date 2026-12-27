@@ -369,6 +369,8 @@ def settings(cfg: dict) -> dict:
             "source": str(c.get("source", SOURCE)),
             "routes": bool(c.get("routes", True)),
             "route_source": str(c.get("route_source", ROUTE_SOURCE)),
+            "display": bool(c.get("display", True)),
+            "display_poll_s": float(c.get("display_poll_s", 30.0)),
             "lat": float(loc.get("latitude")), "lon": float(loc.get("longitude"))}
 
 

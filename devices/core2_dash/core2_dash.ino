@@ -82,9 +82,13 @@ static bool haveData = false;
 // planner uses, a split mark where the models disagree.
 // The seeing page (2026-11-25): the 850 hPa wind for the hour under way in
 // the server's color, the advisor's label, and the night's worst hour.
+// The aircraft page (2026-12-27): the aircraft passing over the roof, sent by
+// the server only while nothing is imaging. A new aircraft brings its page up
+// at once; it stays in the rotation, 10 s a turn, until the server drops it.
 enum Page { PG_STATUS, PG_BIG_TIME, PG_BIG_TWI, PG_BIG_CLOUD, PG_BIG_SEEING, PG_BIG_VIEW, PG_BIG_COUNT, PG_BIG_FWHM, PG_BIG_LAST,
-            PG_BIG_SKY, PG_BIG_DEW, PG_NPAGES };
-static const uint32_t PAGE_MS[PG_NPAGES] = {5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000};
+            PG_BIG_SKY, PG_BIG_DEW, PG_BIG_AIR, PG_NPAGES };
+static const uint32_t PAGE_MS[PG_NPAGES] = {5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 10000};
+static String airId = "";                      // the aircraft last shown: a new one takes the screen
 static long serverSec = -1;                    // seconds since local midnight at the last good reply
 static int page = PG_STATUS;
 static uint32_t pageStart = 0;
@@ -606,6 +610,45 @@ static void paintBigDew() {
   plainFont();
 }
 
+// The aircraft passing over: callsign, who flies it, the type, the scheduled
+// route when the server knows one, then height, heading and speed, and where
+// to look. The server words every field; a red bar marks an emergency squawk.
+static String thousands(long v) {
+  char b[16];
+  if (v >= 1000) snprintf(b, sizeof(b), "%ld,%03ld", v / 1000, v % 1000);
+  else snprintf(b, sizeof(b), "%ld", v);
+  return String(b);
+}
+
+static void paintBigAir() {
+  auto& d = M5.Display;
+  JsonObject a = doc["air"];
+  bool em = !a["em"].isNull();
+  d.fillRect(0, 0, 240, 6, em ? TFT_RED : TFT_SKYBLUE);
+  const lgfx::IFont* f = &fonts::FreeSansBold24pt7b;
+  fitText(String((const char*)(a["cs"] | "?")), 120, 36, 228, 52, f, TFT_WHITE);
+  String who = String((const char*)(a["who"] | ""));
+  String ty = String((const char*)(a["ty"] | ""));
+  if (who.length()) fitText(who, 120, 78, 228, 28, f, TFT_LIGHTGREY);
+  if (ty.length()) fitText(ty, 120, who.length() ? 108 : 92, 228, 26, f, TFT_LIGHTGREY);
+  if (!a["o"].isNull() && !a["d"].isNull()) {
+    fitText(String((const char*)a["o"]) + " > " + String((const char*)a["d"]), 120, 148, 228, 40, f, TFT_CYAN);
+    if (!a["oc"].isNull() && !a["dc"].isNull())
+      fitText(String((const char*)a["oc"]) + " to " + String((const char*)a["dc"]), 120, 180, 228, 20, f, TFT_CYAN);
+  } else if (em) {
+    fitText("SQUAWK " + String((const char*)a["em"]), 120, 158, 228, 40, f, TFT_RED);
+  }
+  fitText(thousands((long)(a["alt"] | 0)) + " ft", 120, 222, 228, 46, f, TFT_GREEN);
+  String go = "";
+  if (!a["hd"].isNull()) go += String((const char*)a["hd"]);
+  if (!a["kt"].isNull()) go += (go.length() ? "  " : "") + String((int)a["kt"]) + " kt";
+  if (go.length()) fitText(go, 120, 262, 228, 28, f, TFT_LIGHTGREY);
+  String look = String((int)(a["el"] | 0)) + " up " + String((const char*)(a["side"] | "?"))
+              + "  " + String(a["km"].as<float>(), 1) + " km";
+  fitText(look, 120, 298, 228, 30, f, TFT_YELLOW);
+  plainFont();
+}
+
 static bool dark() { return haveData && (doc["dark"] | false); }
 
 static bool pageHasData(int p) {
@@ -622,6 +665,7 @@ static bool pageHasData(int p) {
     case PG_BIG_LAST:  return im && doc["im"]["filters"].size() > 0;
     case PG_BIG_SKY:   return im && !doc["im"]["sky"].isNull();
     case PG_BIG_DEW:   return haveData && !doc["dew"].isNull();
+    case PG_BIG_AIR:   return haveData && !doc["air"].isNull();
   }
   return false;
 }
@@ -699,6 +743,7 @@ static void paint() {
   else if (page == PG_BIG_SEEING) paintBigSeeing();
   else if (page == PG_BIG_VIEW) paintBigView();
   else if (page == PG_BIG_DEW) paintBigDew();
+  else if (page == PG_BIG_AIR) paintBigAir();
   else if (page == PG_BIG_COUNT) paintBigCount();
   else if (page == PG_BIG_SKY) paintBigSky();
   else if (page == PG_BIG_LAST) paintBigFwhm(true);
@@ -739,7 +784,11 @@ void loop() {
     fetch();
     checkFirmware();                           // before anything else uses the reply
     fetchImage();
-    repaint = (page == PG_STATUS);                // other pages refresh on their next turn
+    repaint = (page == PG_STATUS || page == PG_BIG_AIR);   // other pages refresh on their next turn
+    // A new aircraft takes the screen at once (a pass lasts a few minutes).
+    String id = (haveData && !doc["air"].isNull()) ? String((const char*)(doc["air"]["id"] | "")) : String("");
+    if (id.length() && id != airId && !paused) { page = PG_BIG_AIR; pageStart = millis(); repaint = true; }
+    airId = id;
   }
   if (flashWanted()) {                         // rain on an open roof: nothing else is shown
     if (!flashing || millis() - flashAt >= FLASH_HALF_MS) {
