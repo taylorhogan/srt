@@ -168,3 +168,40 @@ def test_the_line_and_the_poll_carry_the_route():
     assert "Boston" not in posted2[0]
     text = oh.nearby_report(cfg, get=lambda url: feed, routes={}, route_get=table)
     assert "JBU1234 JetBlue Airways" in text and "Boston to Fort Lauderdale" in text
+
+
+def test_a_route_the_roof_is_nowhere_near_is_not_believed():
+    """2026-12-27: the display said Atlanta to New Orleans over a roof in the
+    north-east; the table holds one leg of a reused flight number."""
+    atl_msy = {"origin": "ATL", "destination": "MSY", "origin_ll": [33.6367, -84.4281],
+               "destination_ll": [29.9934, -90.2580]}
+    bos_fll = {"origin": "BOS", "destination": "FLL", "origin_ll": [42.3643, -71.0052],
+               "destination_ll": [26.0726, -80.1527]}
+    dub_iad = {"origin": "DUB", "destination": "IAD", "origin_ll": [53.4213, -6.2701],
+               "destination_ll": [38.9445, -77.4558]}
+    phl_orf = {"origin": "PHL", "destination": "ORF", "origin_ll": [39.8719, -75.2411],
+               "destination_ll": [36.8946, -76.2012]}
+    site = (42.0, -72.5)
+    assert oh.believable(atl_msy, *site) is None
+    assert oh.believable(phl_orf, *site) is None                # north of the leg's start, off its end
+    assert oh.believable(bos_fll, *site) is bos_fll             # 125 km beside a 2,000 km leg
+    assert oh.believable(dub_iad, *site) is dub_iad             # an ocean crossing passing near
+    assert oh.believable({"origin": "BOS", "destination": "FLL"}, *site) is not None   # no positions: kept
+    assert oh.believable(None, *site) is None
+    d, leg = oh.off_route_km(atl_msy, *site)
+    assert 1300 < d < 1500 and 650 < leg < 720
+
+
+def test_route_lookup_keeps_the_airports_positions():
+    table = lambda url: {"response": {"flightroute": {                                  # noqa: E731
+        "origin": {"iata_code": "ATL", "municipality": "Atlanta", "latitude": 33.6367, "longitude": -84.4281},
+        "destination": {"iata_code": "MSY", "municipality": "New Orleans", "latitude": 29.9934, "longitude": -90.258},
+        "airline": {"name": "Delta Air Lines"}}}}
+    r = oh.route_for("DAL1234", {}, now=1000.0, get=table)
+    assert r["origin_ll"] == [33.6367, -84.4281] and r["destination_ll"] == [29.9934, -90.258]
+    lines = []
+    cfg = {"location": {"latitude": 42.0, "longitude": -72.5}, "overhead": {}}
+    feed = {"ac": [{"hex": "abc", "flight": "DAL1234", "t": "B739", "lat": 42.0, "lon": -72.5,
+                    "alt_baro": 33000, "gs": 440, "track": 200}]}
+    oh.poll_once(cfg, {}, lines.append, now=1000.0, get=lambda url: feed, routes={}, route_get=table)
+    assert len(lines) == 1 and "New Orleans" not in lines[0] and "DAL1234" in lines[0]

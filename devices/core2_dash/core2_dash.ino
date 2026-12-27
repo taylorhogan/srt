@@ -84,7 +84,9 @@ static bool haveData = false;
 // the server's color, the advisor's label, and the night's worst hour.
 // The aircraft page (2026-12-27): the aircraft passing over the roof, sent by
 // the server only while nothing is imaging. A new aircraft brings its page up
-// at once; it stays in the rotation, 10 s a turn, until the server drops it.
+// at once and stays in the rotation, 10 s a turn, while it is passing. After
+// that the server keeps sending it marked "past": the same page, 5 s a turn,
+// with "passed HH:MM" where the place to look was, until the next aircraft.
 enum Page { PG_STATUS, PG_BIG_TIME, PG_BIG_TWI, PG_BIG_CLOUD, PG_BIG_SEEING, PG_BIG_VIEW, PG_BIG_COUNT, PG_BIG_FWHM, PG_BIG_LAST,
             PG_BIG_SKY, PG_BIG_DEW, PG_BIG_AIR, PG_NPAGES };
 static const uint32_t PAGE_MS[PG_NPAGES] = {5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 10000};
@@ -624,7 +626,8 @@ static void paintBigAir() {
   auto& d = M5.Display;
   JsonObject a = doc["air"];
   bool em = !a["em"].isNull();
-  d.fillRect(0, 0, 240, 6, em ? TFT_RED : TFT_SKYBLUE);
+  bool past = a["past"] | false;
+  d.fillRect(0, 0, 240, 6, em ? TFT_RED : past ? TFT_DARKGREY : TFT_SKYBLUE);
   const lgfx::IFont* f = &fonts::FreeSansBold24pt7b;
   fitText(String((const char*)(a["cs"] | "?")), 120, 36, 228, 52, f, TFT_WHITE);
   String who = String((const char*)(a["who"] | ""));
@@ -643,13 +646,24 @@ static void paintBigAir() {
   if (!a["hd"].isNull()) go += String((const char*)a["hd"]);
   if (!a["kt"].isNull()) go += (go.length() ? "  " : "") + String((int)a["kt"]) + " kt";
   if (go.length()) fitText(go, 120, 262, 228, 28, f, TFT_LIGHTGREY);
-  String look = String((int)(a["el"] | 0)) + " up " + String((const char*)(a["side"] | "?"))
-              + "  " + String(a["km"].as<float>(), 1) + " km";
-  fitText(look, 120, 298, 228, 30, f, TFT_YELLOW);
+  if (past) {
+    fitText("passed " + String((const char*)(a["at"] | "--:--")), 120, 298, 228, 30, f, TFT_DARKGREY);
+  } else {
+    String look = String((int)(a["el"] | 0)) + " up " + String((const char*)(a["side"] | "?"))
+                + "  " + String(a["km"].as<float>(), 1) + " km";
+    fitText(look, 120, 298, 228, 30, f, TFT_YELLOW);
+  }
   plainFont();
 }
 
 static bool dark() { return haveData && (doc["dark"] | false); }
+
+// How long the page under way stays up: an aircraft that has passed gets an
+// ordinary turn, one passing now a long one.
+static uint32_t pageMs() {
+  if (page == PG_BIG_AIR && haveData && (doc["air"]["past"] | false)) return 5000;
+  return PAGE_MS[page];
+}
 
 static bool pageHasData(int p) {
   bool im = haveData && !doc["im"].isNull();
@@ -787,7 +801,8 @@ void loop() {
     repaint = (page == PG_STATUS || page == PG_BIG_AIR);   // other pages refresh on their next turn
     // A new aircraft takes the screen at once (a pass lasts a few minutes).
     String id = (haveData && !doc["air"].isNull()) ? String((const char*)(doc["air"]["id"] | "")) : String("");
-    if (id.length() && id != airId && !paused) { page = PG_BIG_AIR; pageStart = millis(); repaint = true; }
+    bool passing = id.length() && !(doc["air"]["past"] | false);
+    if (passing && id != airId && !paused) { page = PG_BIG_AIR; pageStart = millis(); repaint = true; }
     airId = id;
   }
   if (flashWanted()) {                         // rain on an open roof: nothing else is shown
@@ -806,7 +821,7 @@ void loop() {
   if (paused && millis() - pausedAt >= PAUSE_MAX_MS) { paused = false; pageStart = 0; repaint = true; }
   static uint32_t lastPausedPaint = 0;           // keep the minutes-left label current
   if (paused && millis() - lastPausedPaint >= 60000) { lastPausedPaint = millis(); repaint = true; }
-  if (!paused && millis() - pageStart >= PAGE_MS[page]) {
+  if (!paused && millis() - pageStart >= pageMs()) {
     int next = page;
     for (int k = 0; k < PG_NPAGES; k++) {        // the next page that has something to show
       next = (next + 1) % PG_NPAGES;

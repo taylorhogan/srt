@@ -51,6 +51,14 @@ SOURCE = "https://api.adsb.lol/v2"
 ROUTE_SOURCE = "https://api.adsbdb.com/v0/callsign"
 ROUTE_TTL_S = 24 * 3600.0
 ROUTE_MISS_TTL_S = 3600.0
+# A callsign's route in the table is one leg of a flight number an airline
+# reuses all day (2026-12-27: "Atlanta to New Orleans" over a roof in the
+# north-east, "Philadelphia to Norfolk" 250 km north of Philadelphia). A
+# route is believed only when the roof is this near its great-circle leg:
+# 150 km, or 15 % of the leg's length for a long one (ocean tracks wander).
+ROUTE_MAX_OFF_KM = 150.0
+ROUTE_MAX_OFF_SHARE = 0.15
+EARTH_KM = 6371.0
 KM_PER_NM = 1.852
 FT_PER_M = 3.28084
 
@@ -188,6 +196,10 @@ def route_for(callsign: Optional[str], routes: Optional[dict] = None, now: Optio
                      "destination": d.get("iata_code") or d.get("icao_code"),
                      "destination_city": d.get("municipality") or d.get("name"),
                      "airline": (fr.get("airline") or {}).get("name")}
+            for key, ap in (("origin_ll", o), ("destination_ll", d)):
+                la, lo = _num(ap.get("latitude")), _num(ap.get("longitude"))
+                if la is not None and lo is not None:
+                    route[key] = [la, lo]
             if not (route["origin"] and route["destination"]):
                 route = None
     except Exception:  # noqa: BLE001
@@ -195,6 +207,45 @@ def route_for(callsign: Optional[str], routes: Optional[dict] = None, now: Optio
     if routes is not None:
         routes[cs] = {"at": now, "route": route}
     return route
+
+
+def _unit(lat: float, lon: float) -> tuple[float, float, float]:
+    la, lo = math.radians(lat), math.radians(lon)
+    return (math.cos(la) * math.cos(lo), math.cos(la) * math.sin(lo), math.sin(la))
+
+
+def off_route_km(route: Optional[dict], lat: float, lon: float) -> Optional[tuple[float, float]]:
+    """(distance of the point from the route's great-circle LEG in km, the
+    leg's length in km), or None when the route carries no airport positions."""
+    a_ll, b_ll = (route or {}).get("origin_ll"), (route or {}).get("destination_ll")
+    if not a_ll or not b_ll:
+        return None
+    a, b, p = _unit(*a_ll), _unit(*b_ll), _unit(lat, lon)
+    dot = lambda u, v: max(-1.0, min(1.0, sum(x * y for x, y in zip(u, v))))        # noqa: E731
+    ang = lambda u, v: math.acos(dot(u, v))                                           # noqa: E731
+    leg = ang(a, b)
+    n = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+    norm = math.sqrt(sum(x * x for x in n))
+    ends = min(ang(p, a), ang(p, b))
+    if norm < 1e-9:                                   # the same airport twice
+        return ends * EARTH_KM, leg * EARTH_KM
+    cross = abs(math.asin(dot(p, tuple(x / norm for x in n))))
+    # beside the leg only when the point's foot falls between the two airports
+    between = ang(p, a) <= leg + cross and ang(p, b) <= leg + cross and \
+        math.cos(ang(p, a)) >= math.cos(leg) * math.cos(ang(p, b)) - 1e-12 and \
+        math.cos(ang(p, b)) >= math.cos(leg) * math.cos(ang(p, a)) - 1e-12
+    return (cross if between else ends) * EARTH_KM, leg * EARTH_KM
+
+
+def believable(route: Optional[dict], lat: float, lon: float) -> Optional[dict]:
+    """The route, or None when an aircraft at (lat, lon) cannot be flying it:
+    the table holds one leg per callsign and airlines reuse the number. A
+    route with no airport positions (an old cache entry) is kept."""
+    off = off_route_km(route, lat, lon)
+    if off is None:
+        return route
+    d, leg = off
+    return route if d <= max(ROUTE_MAX_OFF_KM, ROUTE_MAX_OFF_SHARE * leg) else None
 
 
 def prune_routes(routes: dict, now: Optional[float] = None) -> dict:
@@ -389,7 +440,8 @@ def poll_once(cfg: dict, state: dict, post: Callable[[str], object], now: Option
         key = rec["hex"] or rec["flight"] or rec.get("reg") or "?"
         if not due(state, key, now, s["cooldown_s"]):
             continue
-        route = (route_for(rec["flight"], routes, now, get=route_get, source=s["route_source"])
+        route = (believable(route_for(rec["flight"], routes, now, get=route_get, source=s["route_source"]),
+                            s["lat"], s["lon"])
                  if s["routes"] else None)
         line = describe(rec, when, route)
         post(line)
@@ -426,7 +478,8 @@ def nearby_report(cfg: dict, get: Optional[Callable] = None, limit: int = 10,
     head = f"Overhead now ({len(rows)} airborne within {s['query_nm']:.0f} nm, nearest first):"
     out = []
     for d_now, flight, text in rows[:limit]:
-        route = route_for(flight, routes, get=route_get, source=s["route_source"]) if s["routes"] else None
+        route = (believable(route_for(flight, routes, get=route_get, source=s["route_source"]), s["lat"], s["lon"])
+                 if s["routes"] else None)
         leg = route_text(route)
         if route and route.get("airline"):
             cs, _ = carrier(flight)

@@ -938,7 +938,7 @@ def read_twilight(cfg: dict, now: datetime) -> Optional[dict]:
 # (the display polls every 30 s), with short timeouts, because this runs
 # inside the display's own request; a feed outage is no page.
 AIR_TIMEOUT_S = 4.0
-_AIR_CACHE = {"at": None, "page": None}
+_AIR_CACHE = {"at": None, "page": None, "last": None}
 _AIR_ROUTES: dict = {}
 
 
@@ -973,8 +973,13 @@ def air_page(rec: dict, route: Optional[dict] = None) -> dict:
 def read_air(cfg: dict, live: Optional[dict], now_ts: Optional[float] = None, get=None,
              route_get=None, cache: Optional[dict] = None, routes: Optional[dict] = None) -> Optional[dict]:
     """The nearest pass over the roof as a page, or None: while imaging (the
-    feed is not even asked), with the page switched off, with nothing passing,
-    or when the feed did not answer. Never raises."""
+    feed is not even asked), with the page switched off, or before any pass
+    has been seen. Never raises.
+
+    The last aircraft stays (owner, 2026-12-27): with nothing passing, or the
+    feed silent, the page is the last pass again with "past" set and "at" the
+    clock time it was last seen passing, until the next one replaces it. It
+    is kept in memory only: a server restart starts with no page."""
     if live is not None:
         return None
     cache = _AIR_CACHE if cache is None else cache
@@ -993,14 +998,20 @@ def read_air(cfg: dict, live: Optional[dict], now_ts: Optional[float] = None, ge
         page = None
         if recs:
             rec = recs[0]                                   # the closest approach of them
-            route = (overhead.route_for(rec["flight"], routes, now_ts, get=route_get,
-                                        source=s["route_source"], timeout=AIR_TIMEOUT_S)
+            route = (overhead.believable(
+                         overhead.route_for(rec["flight"], routes, now_ts, get=route_get,
+                                            source=s["route_source"], timeout=AIR_TIMEOUT_S),
+                         s["lat"], s["lon"])
                      if s["routes"] else None)
             page = air_page(rec, route)
             if len(routes) > 200:
                 kept = overhead.prune_routes(routes, now_ts)
                 routes.clear()
                 routes.update(kept)
+        if page is not None:
+            cache["last"] = dict(page, at=datetime.fromtimestamp(now_ts).strftime("%H:%M"))
+        elif cache.get("last"):
+            page = dict(cache["last"], past=True)
         cache["at"], cache["page"] = now_ts, page
         return page
     except Exception:  # noqa: BLE001 -- no page is a normal answer

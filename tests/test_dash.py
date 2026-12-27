@@ -480,3 +480,26 @@ def test_air_page_says_an_emergency_and_a_private_aircraft_has_no_route():
     assert page["alt"] == 3000 and page["kt"] is None and page["hd"] is None
     assert page["side"] == "E" and page["el"] == 47 and page["km"] == 0.8 and page["s"] == -20
     assert page["em"] == "7700"
+
+
+def test_the_last_aircraft_stays_until_the_next_but_never_while_imaging():
+    cache, routes = {}, {}
+    no_table = lambda url: None                                         # noqa: E731
+    seen = dash.read_air(AIR_CFG, None, now_ts=1000.0, get=lambda url: AIR_FEED, route_get=no_table,
+                         cache=cache, routes=routes)
+    assert "past" not in seen
+    gone = dash.read_air(AIR_CFG, None, now_ts=1040.0, get=lambda url: {"ac": []}, route_get=no_table,
+                         cache=cache, routes=routes)
+    assert gone["past"] is True and gone["id"] == seen["id"] and gone["cs"] == "JBU1234"
+    assert len(gone["at"]) == 5 and gone["at"][2] == ":"                 # the clock time it was last passing
+
+    def dead(url):
+        raise OSError("feed down")
+    still = dash.read_air(AIR_CFG, None, now_ts=1080.0, get=dead, cache=cache, routes=routes)
+    assert still["past"] is True and still["id"] == seen["id"]           # a silent feed keeps it too
+    live = {"dso": "m82", "filter": "Ha", "n": 1, "of": 25}
+    assert dash.read_air(AIR_CFG, live, now_ts=1120.0, get=lambda url: AIR_FEED, cache=cache) is None
+    other = {"ac": [dict(AIR_FEED["ac"][0], hex="b0b0b0", flight="SWA22")]}
+    new = dash.read_air(AIR_CFG, None, now_ts=1160.0, get=lambda url: other, route_get=no_table,
+                        cache=cache, routes=routes)
+    assert new["id"] == "b0b0b0" and "past" not in new
