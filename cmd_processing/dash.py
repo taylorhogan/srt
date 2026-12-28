@@ -939,6 +939,8 @@ def read_twilight(cfg: dict, now: datetime) -> Optional[dict]:
 # inside the display's own request; a feed outage is no page.
 AIR_TIMEOUT_S = 4.0
 _AIR_CACHE = {"at": None, "page": None, "last": None}
+AIR_TALLY_S = 3600.0          # the tally page counts the passes of the last hour
+AIR_WATCH_GAP_S = 300.0       # a longer silence (imaging, a restart, a dead feed) restarts the watch
 _AIR_ROUTES: dict = {}
 
 
@@ -995,6 +997,7 @@ def read_air(cfg: dict, live: Optional[dict], now_ts: Optional[float] = None, ge
         ac = overhead.fetch(s["lat"], s["lon"], s["query_nm"], timeout=AIR_TIMEOUT_S,
                             source=s["source"], get=get)
         recs = overhead.passes(ac, s["lat"], s["lon"], s["radius_km"], s["horizon_s"])
+        _note_passes(cache, recs, now_ts)
         page = None
         if recs:
             rec = recs[0]                                   # the closest approach of them
@@ -1017,6 +1020,46 @@ def read_air(cfg: dict, live: Optional[dict], now_ts: Optional[float] = None, ge
     except Exception:  # noqa: BLE001 -- no page is a normal answer
         _logger.debug("dash overhead failed", exc_info=True)
         return None
+
+
+def _note_passes(cache: dict, recs: list, now_ts: float) -> None:
+    """Every aircraft passing at this answer of the feed, by id with the time
+    it was last seen passing; the watch restarts after a silence, so the
+    tally can say how much of the hour it really covers."""
+    prev = cache.get("asked")
+    if prev is None or now_ts - prev > AIR_WATCH_GAP_S:
+        cache["watch_from"] = now_ts
+    cache["asked"] = now_ts
+    seen = cache.setdefault("seen", {})
+    for rec in recs:
+        key = rec.get("hex") or (rec.get("flight") or "").strip() or rec.get("reg")
+        if key:
+            seen[key] = now_ts
+            cache["last_pass"] = now_ts
+    for key in [k for k, t in seen.items() if now_ts - t > AIR_TALLY_S]:
+        del seen[key]
+
+
+def air_tally(live: Optional[dict], now_ts: Optional[float] = None, cache: Optional[dict] = None) -> Optional[dict]:
+    """The display's tally page (owner, 2026-12-28): how many aircraft passed
+    over the roof in the last hour and when the last one did. "n" counts
+    distinct aircraft, "at" is the last pass's clock time (None before any),
+    "min" how many minutes of the hour the display has been watching (the
+    feed is only asked while the display polls and nothing is imaging, so
+    after a restart or a run the hour is not yet whole). None while imaging
+    or before the feed has answered once. Pure but for the clock."""
+    cache = _AIR_CACHE if cache is None else cache
+    if live is not None or cache.get("asked") is None:
+        return None
+    now_ts = time.time() if now_ts is None else float(now_ts)
+    if now_ts - cache["asked"] > AIR_WATCH_GAP_S:
+        return None
+    seen = cache.get("seen") or {}
+    last = cache.get("last_pass")
+    watched = min(AIR_TALLY_S, now_ts - cache.get("watch_from", now_ts))
+    return {"n": sum(1 for t in seen.values() if now_ts - t <= AIR_TALLY_S),
+            "at": datetime.fromtimestamp(last).strftime("%H:%M") if last else None,
+            "min": int(watched // 60)}
 
 
 def build(cfg: dict) -> dict:
@@ -1079,6 +1122,7 @@ def build(cfg: dict) -> dict:
     out["cl"] = read_clouds(cfg, now)
     out["se"] = read_seeing(cfg, now)
     out["air"] = read_air(cfg, live)
+    out["airs"] = air_tally(live)
     # The sky camera's newest frame (?part=view); the display fetches the
     # picture only when this id changes.
     out["view"] = sky_view_info(view_frame(newest_sky_frame(_capture_dir(cfg)), read_seen())[0])

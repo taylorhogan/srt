@@ -503,3 +503,36 @@ def test_the_last_aircraft_stays_until_the_next_but_never_while_imaging():
     new = dash.read_air(AIR_CFG, None, now_ts=1160.0, get=lambda url: other, route_get=no_table,
                         cache=cache, routes=routes)
     assert new["id"] == "b0b0b0" and "past" not in new
+
+
+def test_the_tally_counts_the_hours_distinct_aircraft_and_names_the_last_pass():
+    cache, routes = {}, {}
+    no_table = lambda url: None                                         # noqa: E731
+    ask = lambda feed, t: dash.read_air(AIR_CFG, None, now_ts=t, get=lambda url: feed,     # noqa: E731
+                                        route_get=no_table, cache=cache, routes=routes)
+    assert dash.air_tally(None, now_ts=1000.0, cache=cache) is None      # the feed has not answered yet
+    t0 = 100000.0
+    ask(AIR_FEED, t0)
+    ask(AIR_FEED, t0 + 40)                                               # the same aircraft, still passing: one
+    tally = dash.air_tally(None, now_ts=t0 + 45, cache=cache)
+    assert tally["n"] == 1 and tally["min"] == 0 and len(tally["at"]) == 5
+    other = {"ac": [dict(AIR_FEED["ac"][0], hex="b0b0b0", flight="SWA22")]}
+    t = t0 + 40
+    while t < t0 + 1800:                                                 # the display keeps polling
+        t += 40
+        ask({"ac": []}, t)
+    ask(other, t + 40)
+    tally = dash.air_tally(None, now_ts=t + 45, cache=cache)
+    assert tally["n"] == 2 and tally["min"] == 30
+    last_at = tally["at"]
+    t += 40
+    while t < t0 + 3700:
+        t += 40
+        ask({"ac": []}, t)
+    tally = dash.air_tally(None, now_ts=t + 5, cache=cache)
+    assert tally["n"] == 1 and tally["min"] == 60 and tally["at"] == last_at   # the first has aged out
+    assert dash.air_tally({"dso": "m82"}, now_ts=t + 5, cache=cache) is None    # nothing while imaging
+    assert dash.air_tally(None, now_ts=t + 4000, cache=cache) is None           # a watch gone silent says nothing
+    ask({"ac": []}, t + 4000)                                            # back after a run: the watch restarts
+    tally = dash.air_tally(None, now_ts=t + 4060, cache=cache)
+    assert tally["min"] == 1 and tally["n"] == 0 and tally["at"] == last_at

@@ -88,8 +88,8 @@ static bool haveData = false;
 // that the server keeps sending it marked "past": the same page, 5 s a turn,
 // with "passed HH:MM" where the place to look was, until the next aircraft.
 enum Page { PG_STATUS, PG_BIG_TIME, PG_BIG_TWI, PG_BIG_CLOUD, PG_BIG_SEEING, PG_BIG_VIEW, PG_BIG_COUNT, PG_BIG_FWHM, PG_BIG_LAST,
-            PG_BIG_SKY, PG_BIG_DEW, PG_BIG_AIR, PG_NPAGES };
-static const uint32_t PAGE_MS[PG_NPAGES] = {5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 10000};
+            PG_BIG_SKY, PG_BIG_DEW, PG_BIG_AIRS, PG_BIG_AIR, PG_NPAGES };
+static const uint32_t PAGE_MS[PG_NPAGES] = {5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 10000};
 static String airId = "";                      // the aircraft last shown: a new one takes the screen
 static long serverSec = -1;                    // seconds since local midnight at the last good reply
 static int page = PG_STATUS;
@@ -622,6 +622,24 @@ static String thousands(long v) {
   return String(b);
 }
 
+// The tally before the aircraft page: how many passed over in the last hour
+// and when the last one did. "min" under 60 means the server has not been
+// watching a whole hour yet (a restart, or a run just ended), and says so.
+static void paintBigAirs() {
+  auto& d = M5.Display;
+  JsonObject a = doc["airs"];
+  const lgfx::IFont* f = &fonts::FreeSansBold24pt7b;
+  d.fillRect(0, 0, 240, 6, TFT_SKYBLUE);
+  int n = a["n"] | 0;
+  int mins = a["min"] | 60;
+  fitText("OVERHEAD", 120, 34, 228, 40, f, TFT_LIGHTGREY);
+  fitText(String(n), 120, 130, 228, 130, f, n ? TFT_WHITE : TFT_DARKGREY);
+  fitText(String(n == 1 ? "flight" : "flights") + (mins >= 60 ? " in the last hour" : " in " + String(mins) + " min"),
+          120, 214, 228, 30, f, TFT_LIGHTGREY);
+  if (!a["at"].isNull()) fitText("last " + String((const char*)a["at"]), 120, 276, 228, 52, f, TFT_CYAN);
+  else fitText("none seen yet", 120, 276, 228, 30, f, TFT_DARKGREY);
+  plainFont();
+}
 static void paintBigAir() {
   auto& d = M5.Display;
   JsonObject a = doc["air"];
@@ -679,6 +697,7 @@ static bool pageHasData(int p) {
     case PG_BIG_LAST:  return im && doc["im"]["filters"].size() > 0;
     case PG_BIG_SKY:   return im && !doc["im"]["sky"].isNull();
     case PG_BIG_DEW:   return haveData && !doc["dew"].isNull();
+    case PG_BIG_AIRS:  return haveData && !doc["airs"].isNull();
     case PG_BIG_AIR:   return haveData && !doc["air"].isNull();
   }
   return false;
@@ -757,6 +776,7 @@ static void paint() {
   else if (page == PG_BIG_SEEING) paintBigSeeing();
   else if (page == PG_BIG_VIEW) paintBigView();
   else if (page == PG_BIG_DEW) paintBigDew();
+  else if (page == PG_BIG_AIRS) paintBigAirs();
   else if (page == PG_BIG_AIR) paintBigAir();
   else if (page == PG_BIG_COUNT) paintBigCount();
   else if (page == PG_BIG_SKY) paintBigSky();
@@ -798,7 +818,7 @@ void loop() {
     fetch();
     checkFirmware();                           // before anything else uses the reply
     fetchImage();
-    repaint = (page == PG_STATUS || page == PG_BIG_AIR);   // other pages refresh on their next turn
+    repaint = (page == PG_STATUS || page == PG_BIG_AIR || page == PG_BIG_AIRS);   // other pages refresh on their next turn
     // A new aircraft takes the screen at once (a pass lasts a few minutes).
     String id = (haveData && !doc["air"].isNull()) ? String((const char*)(doc["air"]["id"] | "")) : String("");
     bool passing = id.length() && !(doc["air"]["past"] | false);
