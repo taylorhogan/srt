@@ -497,6 +497,7 @@ def test_the_last_aircraft_stays_until_the_next_but_never_while_imaging():
         raise OSError("feed down")
     still = dash.read_air(AIR_CFG, None, now_ts=1080.0, get=dead, cache=cache, routes=routes)
     assert still["past"] is True and still["id"] == seen["id"]           # a silent feed keeps it too
+    cache["failed"] = None                                               # (the back-off has its own test)
     live = {"dso": "m82", "filter": "Ha", "n": 1, "of": 25}
     assert dash.read_air(AIR_CFG, live, now_ts=1120.0, get=lambda url: AIR_FEED, cache=cache) is None
     other = {"ac": [dict(AIR_FEED["ac"][0], hex="b0b0b0", flight="SWA22")]}
@@ -536,3 +537,25 @@ def test_the_tally_counts_the_hours_distinct_aircraft_and_names_the_last_pass():
     ask({"ac": []}, t + 4000)                                            # back after a run: the watch restarts
     tally = dash.air_tally(None, now_ts=t + 4060, cache=cache)
     assert tally["min"] == 1 and tally["n"] == 0 and tally["at"] == last_at
+
+
+def test_a_feed_that_refuses_is_not_counted_as_an_empty_sky_and_is_left_alone():
+    """2026-12-28: adsb.lol answered 429 (500 requests a day) and the tally
+    read hours of silence as '0 flights in the last hour'."""
+    cache, routes, asked = {}, {}, []
+
+    def refused(url):
+        asked.append(url)
+        raise OSError("429")
+    ok = lambda url: {"ac": []}                                          # noqa: E731
+    t0 = 200000.0
+    dash.read_air(AIR_CFG, None, now_ts=t0, get=ok, cache=cache, routes=routes)
+    assert dash.air_tally(None, now_ts=t0 + 5, cache=cache) == {"n": 0, "at": None, "min": 0}
+    for k in range(1, 40):                                               # twenty minutes of refusals
+        assert dash.read_air(AIR_CFG, None, now_ts=t0 + 31 * k, get=refused, cache=cache, routes=routes) is None
+    assert len(asked) == 4                                               # asked again only every five minutes
+    assert dash.air_tally(None, now_ts=t0 + 31 * 39, cache=cache) is None    # no page, not a zero
+    assert dash.read_air(AIR_CFG, None, now_ts=t0 + 1500, get=lambda url: {"error": "x"}, cache=cache) is None
+    assert dash.air_tally(None, now_ts=t0 + 1501, cache=cache) is None       # an answer with no list is a refusal too
+    dash.read_air(AIR_CFG, None, now_ts=t0 + 1900, get=ok, cache=cache, routes=routes)
+    assert dash.air_tally(None, now_ts=t0 + 1960, cache=cache) == {"n": 0, "at": None, "min": 1}   # the watch starts over

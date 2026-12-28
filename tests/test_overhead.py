@@ -205,3 +205,21 @@ def test_route_lookup_keeps_the_airports_positions():
                     "alt_baro": 33000, "gs": 440, "track": 200}]}
     oh.poll_once(cfg, {}, lines.append, now=1000.0, get=lambda url: feed, routes={}, route_get=table)
     assert len(lines) == 1 and "New Orleans" not in lines[0] and "DAL1234" in lines[0]
+
+
+def test_fetch_reads_either_feeds_list_and_strict_tells_silence_from_an_empty_sky():
+    one = {"hex": "abc", "flight": "DAL1", "lat": 42.0, "lon": -72.5, "alt_baro": 30000, "gs": 400, "track": 90}
+    assert oh.fetch(42.0, -72.5, get=lambda url: {"ac": [one]}) == [one]             # adsb.lol's shape
+    assert oh.fetch(42.0, -72.5, get=lambda url: {"aircraft": [one], "resultCount": 1}) == [one]   # adsb.fi's
+    assert oh.fetch(42.0, -72.5, get=lambda url: {"aircraft": []}, strict=True) == []   # an empty sky is an answer
+
+    def refused(url):
+        raise OSError("429")
+    assert oh.fetch(42.0, -72.5, get=refused) == []
+    for bad in (refused, lambda url: {"error": "rate"}, lambda url: None):
+        try:
+            oh.fetch(42.0, -72.5, get=bad, strict=True)
+        except Exception:  # noqa: BLE001
+            continue
+        raise AssertionError("strict must raise")
+    assert "adsb.fi" in oh.settings({"location": {"latitude": 42.0, "longitude": -72.5}})["source"]

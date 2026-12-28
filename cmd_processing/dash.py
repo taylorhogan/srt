@@ -941,6 +941,7 @@ AIR_TIMEOUT_S = 4.0
 _AIR_CACHE = {"at": None, "page": None, "last": None}
 AIR_TALLY_S = 3600.0          # the tally page counts the passes of the last hour
 AIR_WATCH_GAP_S = 300.0       # a longer silence (imaging, a restart, a dead feed) restarts the watch
+AIR_FAIL_BACKOFF_S = 300.0    # a feed that refused or did not answer is left alone this long
 _AIR_ROUTES: dict = {}
 
 
@@ -994,8 +995,18 @@ def read_air(cfg: dict, live: Optional[dict], now_ts: Optional[float] = None, ge
         now_ts = time.time() if now_ts is None else float(now_ts)
         if cache.get("at") is not None and 0 <= now_ts - cache["at"] < s["display_poll_s"]:
             return cache.get("page")
-        ac = overhead.fetch(s["lat"], s["lon"], s["query_nm"], timeout=AIR_TIMEOUT_S,
-                            source=s["source"], get=get)
+        if cache.get("failed") is not None and 0 <= now_ts - cache["failed"] < AIR_FAIL_BACKOFF_S:
+            return cache.get("page")
+        try:
+            ac = overhead.fetch(s["lat"], s["lon"], s["query_nm"], timeout=AIR_TIMEOUT_S,
+                                source=s["source"], get=get, strict=True)
+            cache["failed"] = None
+        except Exception:  # noqa: BLE001 -- a silent feed is not an empty sky: nothing is counted
+            _logger.debug("dash overhead: the feed did not answer", exc_info=True)
+            cache["failed"] = now_ts
+            page = dict(cache["last"], past=True) if cache.get("last") else None
+            cache["at"], cache["page"] = now_ts, page
+            return page
         recs = overhead.passes(ac, s["lat"], s["lon"], s["radius_km"], s["horizon_s"])
         _note_passes(cache, recs, now_ts)
         page = None
@@ -1046,8 +1057,10 @@ def air_tally(live: Optional[dict], now_ts: Optional[float] = None, cache: Optio
     distinct aircraft, "at" is the last pass's clock time (None before any),
     "min" how many minutes of the hour the display has been watching (the
     feed is only asked while the display polls and nothing is imaging, so
-    after a restart or a run the hour is not yet whole). None while imaging
-    or before the feed has answered once. Pure but for the clock."""
+    after a restart or a run the hour is not yet whole). None while imaging,
+    before the feed has answered once, and when it has not answered for
+    AIR_WATCH_GAP_S: a feed that refuses is not a sky with nothing in it.
+    Pure but for the clock."""
     cache = _AIR_CACHE if cache is None else cache
     if live is not None or cache.get("asked") is None:
         return None

@@ -5,7 +5,7 @@ Spark cron, every minute, around the clock (the owner's choice):
 
     * * * * * /home/taylor/Documents/srt/scripts/overhead_watch.py >> /tmp/overhead_watch.log 2>&1
 
-One poll of the public ADS-B feed (control/overhead: adsb.lol, no key),
+One poll of the public ADS-B feed (control/overhead: adsb.fi, no key),
 the passes inside the roof's circle picked by their closest approach, one
 line each to the Observatory feed through utils/webchat_client, deduped by
 aircraft for half an hour in local/overhead_state.json. A feed or chat

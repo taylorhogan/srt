@@ -40,7 +40,11 @@ RADIUS_KM = 5.0          # a pass is inside this horizontal circle: ~45 deg up a
 QUERY_NM = 15.0          # ask the feed for this radius: three polls of warning for a jet
 HORIZON_S = 90.0         # a closest approach this near in time, either side, counts now
 COOLDOWN_S = 1800.0      # one line per aircraft per half hour
-SOURCE = "https://api.adsb.lol/v2"
+# adsb.fi since 2026-12-28 (owner): adsb.lol allows 500 requests a day and the
+# display alone asks up to 2,880. Same records; the list is `aircraft` there
+# and `ac` at adsb.lol, and fetch reads either. adsb.fi asks for no more than
+# one request a second.
+SOURCE = "https://opendata.adsb.fi/api/v2"
 # The route behind an airline callsign (owner, 2026-11-18 02:25). ADS-B carries
 # no route; adsbdb keeps the crowd-maintained table of what a flight number
 # normally flies (origin, destination, airline), free and keyless. SCHEDULED,
@@ -391,8 +395,13 @@ def describe(rec: dict, when: Optional[str] = None, route: Optional[dict] = None
 
 
 def fetch(site_lat: float, site_lon: float, dist_nm: float = QUERY_NM, timeout: float = 10.0,
-          source: str = SOURCE, get: Optional[Callable] = None) -> list:
-    """The feed's `ac` list within *dist_nm* of the site, or [] on any failure."""
+          source: str = SOURCE, get: Optional[Callable] = None, strict: bool = False) -> list:
+    """The feed's `ac` list within *dist_nm* of the site, or [] on any failure.
+
+    *strict* raises instead, for a caller that must tell an empty sky from a
+    feed that did not answer (2026-12-28: adsb.lol allows 500 requests a day
+    and answered 429 from before dawn; the display's tally read the silence
+    as "0 flights in the last hour")."""
     url = f"{source.rstrip('/')}/lat/{site_lat:.4f}/lon/{site_lon:.4f}/dist/{int(dist_nm)}"
     try:
         if get is None:
@@ -402,9 +411,15 @@ def fetch(site_lat: float, site_lon: float, dist_nm: float = QUERY_NM, timeout: 
             data = resp.json()
         else:
             data = get(url)
-        ac = data.get("ac") if isinstance(data, dict) else None
+        ac = None
+        if isinstance(data, dict):
+            ac = data.get("ac") if isinstance(data.get("ac"), list) else data.get("aircraft")
+        if strict and not isinstance(ac, list):
+            raise ValueError("the feed's answer has no aircraft list")
         return list(ac or [])
     except Exception:  # noqa: BLE001 -- a feed outage is silence, never an error card
+        if strict:
+            raise
         return []
 
 
