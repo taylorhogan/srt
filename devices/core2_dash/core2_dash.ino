@@ -52,7 +52,12 @@ static const uint32_t STALE_MS = 180000;
 // The three touch buttons (owner 2026-10-27). They only change what this
 // screen shows; nothing is ever sent to the observatory.
 //   tap:  A screen off (any button or a red level wakes it)
-//         B info page for 10 s (IP, Wi-Fi, firmware)
+//         B the next view (owner 2026-12-29): observing data, the info page
+//           (IP, Wi-Fi, firmware), the two flight pages, and round again.
+//           Observing data is where a restart begins, and a red level
+//           brings it back: the alert's words are on its status page.
+//           The flight pages are in their own view only; observing data
+//           no longer carries them, and no aircraft takes its screen.
 //         C brightness low / medium / high, kept across restarts
 //   hold: A previous page, B pause / resume rotation, C next page
 static const uint8_t LEVEL_NORMAL[3]  = {40, 90, 160};
@@ -63,7 +68,8 @@ static uint32_t pausedAt = 0;
 // An accidental hold of B paused rotation all night on 2026-10-28; a pause now
 // lasts at most PAUSE_MAX_MS and says so in plain words while it does.
 static const uint32_t PAUSE_MAX_MS = 10UL * 60 * 1000;
-static uint32_t infoUntil = 0;
+enum View { VW_OBSERVE, VW_INFO, VW_AIR, VW_NVIEWS };
+static uint8_t view = VW_OBSERVE;
 static Preferences prefs;
 // Portrait: 0 or 2. If the picture is upside down for the way the unit
 // stands (USB-C at the bottom), switch to the other one.
@@ -83,8 +89,9 @@ static bool haveData = false;
 // The seeing page (2026-11-25): the 850 hPa wind for the hour under way in
 // the server's color, the advisor's label, and the night's worst hour.
 // The aircraft page (2026-12-27): the aircraft passing over the roof, sent by
-// the server only while nothing is imaging. A new aircraft brings its page up
-// at once and stays in the rotation, 10 s a turn, while it is passing. After
+// the server only while nothing is imaging; shown in the flight view (button
+// B) only since 2026-12-29. There a new aircraft brings its page up at once
+// and stays in the rotation, 10 s a turn, while it is passing. After
 // that the server keeps sending it marked "past": the same page, 5 s a turn,
 // with "passed HH:MM" where the place to look was, until the next aircraft.
 enum Page { PG_STATUS, PG_BIG_TIME, PG_BIG_TWI, PG_BIG_CLOUD, PG_BIG_SEEING, PG_BIG_VIEW, PG_BIG_COUNT, PG_BIG_FWHM, PG_BIG_LAST,
@@ -683,7 +690,13 @@ static uint32_t pageMs() {
   return PAGE_MS[page];
 }
 
+static bool pageInView(int p) {
+  bool air = (p == PG_BIG_AIRS || p == PG_BIG_AIR);
+  return view == VW_AIR ? air : !air;
+}
+
 static bool pageHasData(int p) {
+  if (!pageInView(p)) return false;
   bool im = haveData && !doc["im"].isNull();
   switch (p) {
     case PG_STATUS:    return haveData && String(doc["level"] | "g") == "r";   // alerts in words
@@ -703,7 +716,20 @@ static bool pageHasData(int p) {
   return false;
 }
 
-// Button B: who and where this display is.
+// The flight view with nothing to show: the server asks the feed only while
+// nothing is imaging, and a feed that does not answer is silence.
+static void paintNoAir() {
+  auto& d = M5.Display;
+  const lgfx::IFont* f = &fonts::FreeSansBold24pt7b;
+  bool im = haveData && !doc["im"].isNull();
+  d.fillRect(0, 0, 240, 6, TFT_DARKGREY);
+  fitText("OVERHEAD", 120, 34, 228, 40, f, TFT_LIGHTGREY);
+  fitText("no flight data", 120, 140, 228, 40, f, TFT_DARKGREY);
+  fitText(im ? "while imaging" : "the feed is silent", 120, 184, 228, 28, f, TFT_DARKGREY);
+  plainFont();
+}
+
+// Button B's second view: who and where this display is.
 static void paintInfo() {
   auto& d = M5.Display;
   d.startWrite();
@@ -723,6 +749,8 @@ static void paintInfo() {
   line("last reply " + String(haveData ? (millis() - lastOk) / 1000 : 0) + " s ago");
   line("brightness " + String(brightLevel == 0 ? "low" : brightLevel == 1 ? "medium" : "high"));
   line(String("rotation ") + (paused ? "paused" : "running"));
+  y += 18;
+  line("tap B: flights, then observing data");
   d.endWrite();
 }
 
@@ -743,14 +771,21 @@ static bool handleButtons() {
   if (flashing) { flashHushUntil = millis() + FLASH_HUSH_MS; flashing = false; return true; }
   if (screenOff) { screenOff = false; return true; }           // any button wakes it
   if (M5.BtnA.wasClicked()) { screenOff = true; return true; }
-  if (M5.BtnB.wasClicked()) { infoUntil = millis() + 10000; return true; }
+  if (M5.BtnB.wasClicked()) {
+    view = (view + 1) % VW_NVIEWS;
+    if (view == VW_AIR) page = pageHasData(PG_BIG_AIRS) ? PG_BIG_AIRS : PG_BIG_AIR;
+    else if (view == VW_OBSERVE) page = PG_BIG_TIME;
+    pageStart = millis();
+    return true;
+  }
   if (M5.BtnC.wasClicked()) {
     brightLevel = (brightLevel + 1) % 3;
     prefs.putUChar("bright", brightLevel);
     return true;
   }
-  if (M5.BtnA.wasHold()) { page = stepPage(-1); pageStart = millis(); infoUntil = 0; return true; }
-  if (M5.BtnC.wasHold()) { page = stepPage(+1); pageStart = millis(); infoUntil = 0; return true; }
+  if (view == VW_INFO && (M5.BtnA.wasHold() || M5.BtnC.wasHold())) view = VW_OBSERVE;   // a page step leaves the info page
+  if (M5.BtnA.wasHold()) { page = stepPage(-1); pageStart = millis(); return true; }
+  if (M5.BtnC.wasHold()) { page = stepPage(+1); pageStart = millis(); return true; }
   if (M5.BtnB.wasHold()) { paused = !paused; pausedAt = millis(); pageStart = millis(); return true; }
   return false;
 }
@@ -758,19 +793,26 @@ static bool handleButtons() {
 // Stale data, or none yet, holds the status page: it is the one that says so.
 static void paint() {
   bool stale = !haveData || millis() - lastOk > STALE_MS;
-  if (stale) page = PG_STATUS;
-  else if (!pageHasData(page)) page = PG_BIG_TIME;
   bool red = haveData && String(doc["level"] | "g") == "r";
-  if (red) screenOff = false;                    // an alert always wakes the screen
+  if (red) { screenOff = false; view = VW_OBSERVE; }   // an alert always wakes the screen, on the pages that word it
+  bool noAir = false;                            // the flight view with neither page to show
+  if (stale) page = PG_STATUS;
+  else if (!pageHasData(page)) {
+    if (view != VW_AIR) page = PG_BIG_TIME;
+    else if (pageHasData(PG_BIG_AIRS)) page = PG_BIG_AIRS;
+    else if (pageHasData(PG_BIG_AIR)) page = PG_BIG_AIR;
+    else noAir = true;
+  }
   if (screenOff) { M5.Display.setBrightness(0); return; }
   M5.Display.setBrightness(dark() && !stale && !red ? LEVEL_DARK[brightLevel]
                                                     : LEVEL_NORMAL[brightLevel]);
-  if (millis() < infoUntil) { paintInfo(); return; }
+  if (view == VW_INFO && !stale) { paintInfo(); return; }
   if (page == PG_STATUS) { paintStatus(); }
   else {
   M5.Display.startWrite();
   M5.Display.fillScreen(TFT_BLACK);
-  if (page == PG_BIG_TIME) paintBigTime();
+  if (noAir) paintNoAir();
+  else if (page == PG_BIG_TIME) paintBigTime();
   else if (page == PG_BIG_TWI) paintBigTwilight();
   else if (page == PG_BIG_CLOUD) paintBigCloud();
   else if (page == PG_BIG_SEEING) paintBigSeeing();
@@ -818,11 +860,11 @@ void loop() {
     fetch();
     checkFirmware();                           // before anything else uses the reply
     fetchImage();
-    repaint = (page == PG_STATUS || page == PG_BIG_AIR || page == PG_BIG_AIRS);   // other pages refresh on their next turn
-    // A new aircraft takes the screen at once (a pass lasts a few minutes).
+    repaint = (page == PG_STATUS || view != VW_OBSERVE);   // other pages refresh on their next turn
+    // In the flight view a new aircraft takes the screen at once (a pass lasts a few minutes).
     String id = (haveData && !doc["air"].isNull()) ? String((const char*)(doc["air"]["id"] | "")) : String("");
     bool passing = id.length() && !(doc["air"]["past"] | false);
-    if (passing && id != airId && !paused) { page = PG_BIG_AIR; pageStart = millis(); repaint = true; }
+    if (view == VW_AIR && passing && id != airId && !paused) { page = PG_BIG_AIR; pageStart = millis(); repaint = true; }
     airId = id;
   }
   if (flashWanted()) {                         // rain on an open roof: nothing else is shown
@@ -835,9 +877,6 @@ void loop() {
     return;
   }
   if (flashing) { flashing = false; repaint = true; }   // it stopped: back to the pages
-  static bool infoShown = false;               // repaint once when the info page times out
-  if (infoShown && millis() >= infoUntil) { infoShown = false; repaint = true; }
-  if (millis() < infoUntil) infoShown = true;
   if (paused && millis() - pausedAt >= PAUSE_MAX_MS) { paused = false; pageStart = 0; repaint = true; }
   static uint32_t lastPausedPaint = 0;           // keep the minutes-left label current
   if (paused && millis() - lastPausedPaint >= 60000) { lastPausedPaint = millis(); repaint = true; }
