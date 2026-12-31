@@ -557,10 +557,12 @@ def _generate_nina_slots_sequence(slots, plan_filters: bool = False):
             LOGGER.error("Could not resolve coordinates for slot %s; single-slot night", s.name)
             first = slots[0]
             return _generate_nina_sequence(first.name, first.good_hours, end=first.end,
-                                           filters=first.filters if plan_filters else None)
+                                           filters=first.filters if plan_filters else None,
+                                           hold=getattr(first, "hold_until", None))
         specs.append({"name": s.name, "ra_hours": dso.coord.ra.hour,
                       "dec_degrees": dso.coord.dec.deg, "seconds": s.seconds,
                       "start": s.start, "end": s.end,
+                      "hold_until": getattr(s, "hold_until", None),
                       "filters": getattr(s, "filters", None) if plan_filters else None})
     template_path = Path(os.path.join(_PROJECT_ROOT, CFG["nina"]["sequence_input"]))
     output_path = Path(CFG["nina"]["sequence_output"])
@@ -637,7 +639,7 @@ def _plan_with_real_times(plan: dict) -> dict:
     return plan
 
 
-def _generate_nina_sequence(dso_name: str, good_hours: float = 0.0, end=None, filters=None):
+def _generate_nina_sequence(dso_name: str, good_hours: float = 0.0, end=None, filters=None, hold=None):
     """Resolve DSO coordinates and write a N.I.N.A sequence file to disk.
 
     *end* is the planner's window end for the target (control/slot_plan.Slot
@@ -690,6 +692,7 @@ def _generate_nina_sequence(dso_name: str, good_hours: float = 0.0, end=None, fi
         above_horizon_seconds=(good_hours or 0) * 3600.0,
         end=end,
         filters=filters,
+        hold=hold,
     )
     LOGGER.info("Generated Nina sequence for %s: %s (ends %s)", dso_name, plan,
                 end.strftime("%H:%M") if end is not None else "at dawn")
@@ -933,7 +936,8 @@ def generate_sequence_task(dso_name: str, good_hours: float = 0.0, notify: bool 
                 dso_name, good_hours = slots[0].name, float(slots[0].good_hours)
             end = slots[0].end if slots and slots[0].name == dso_name else None
             preset = slots[0].filters if (plan_filters and slots and slots[0].name == dso_name) else None
-            got = _generate_nina_sequence(dso_name, good_hours, end=end, filters=preset)
+            hold = getattr(slots[0], "hold_until", None) if slots and slots[0].name == dso_name else None
+            got = _generate_nina_sequence(dso_name, good_hours, end=end, filters=preset, hold=hold)
     except sequence_lint.SequenceLintError as exc:
         # The generator refused to write a sequence N.I.N.A would skip parts
         # of (2026-09-14: every exposure block). Nothing is on disk but last

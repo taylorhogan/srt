@@ -244,7 +244,7 @@ def test_one_slot_that_is_not_the_best_images_the_slot(monkeypatch):
     # was hubblev1 until dawn and the slot never ran
     got = []
     monkeypatch.setattr(S, "_generate_nina_sequence",
-                        lambda name, hours, end=None, filters=None: got.append((name, hours, end)) or None)
+                        lambda name, hours, end=None, filters=None, hold=None: got.append((name, hours, end)) or None)
     end = datetime(2026, 11, 4, 2, 0, tzinfo=TZ)
     slot = S.slot_plan.Slot("ngc2276", end - timedelta(hours=6), end, 5, 5)
     S.generate_sequence_task.fn("hubblev1", 4, notify=False, slots=[slot])
@@ -274,7 +274,7 @@ def test_a_file_that_does_not_say_what_was_announced_is_refused_and_moved_aside(
                         lambda slots, path: ["slot 1: announced ngc2276, the file has hubblev1"])
     S._REFUSED.update(day=None, key=None)
 
-    def fake_generate(name, hours, end=None, filters=None):
+    def fake_generate(name, hours, end=None, filters=None, hold=None):
         out.write_text(json.dumps({"target": name}))
         return ({"L": 8}, out)
     monkeypatch.setattr(S, "_generate_nina_sequence", fake_generate)
@@ -296,7 +296,7 @@ def test_a_file_that_says_what_was_announced_is_kept(monkeypatch, tmp_path):
     out = tmp_path / "full_for_tonight.json"
     monkeypatch.setattr(S.nina_sequence_gen, "announced_vs_written", lambda slots, path: [])
     monkeypatch.setattr(S, "_generate_nina_sequence",
-                        lambda name, hours, end=None, filters=None: (out.write_text(json.dumps({})), out)[1:]
+                        lambda name, hours, end=None, filters=None, hold=None: (out.write_text(json.dumps({})), out)[1:]
                         and ({"L": 4}, out))
     end = datetime(2026, 11, 4, 2, 0, tzinfo=TZ)
     slot = S.slot_plan.Slot("ngc2276", end - timedelta(hours=6), end, 5, 5)
@@ -415,3 +415,17 @@ def test_a_noon_skip_card_is_not_todays_plan(monkeypatch, tmp_path):
     monkeypatch.setattr(night_plan_status, "read", lambda path, max_age_h=None: {
         "written": "2026-10-16T12:00:42-04:00", "verdict": "imaging"})
     assert S._site_plan_is_todays() is True
+
+
+def test_a_one_slot_night_hands_its_hold_to_the_generator(monkeypatch):
+    """2026-12-31: a start the forecast delayed reaches the one-target path too."""
+    from dataclasses import replace
+    got = []
+    monkeypatch.setattr(S, "_generate_nina_sequence",
+                        lambda name, hours, end=None, filters=None, hold=None: got.append((name, hold)) or None)
+    end = datetime(2027, 1, 1, 2, 0, tzinfo=TZ)
+    slot = S.slot_plan.Slot("ngc2403", end - timedelta(hours=3), end, 3, 5)
+    held = replace(slot, hold_until=slot.start)
+    S.generate_sequence_task.fn("ngc2403", 3, notify=False, slots=[held])
+    S.generate_sequence_task.fn("ngc2403", 3, notify=False, slots=[slot])
+    assert got == [("ngc2403", held.start), ("ngc2403", None)]

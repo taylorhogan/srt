@@ -857,3 +857,99 @@ def test_no_gap_park_no_roof_check(tmp_path, monkeypatch):
                               roof_check_script="C:\\x\\handover_roof_check.bat")
     kinds = _setup_items(out, 1)
     assert "UnparkScope" not in kinds and "ExternalScript" not in kinds, kinds
+
+
+# ---------------------------------------------------------------- a start the forecast delayed (2026-12-31)
+
+def _held_slots(monkeypatch, hold_first=None, hold_second=None):
+    monkeypatch.setattr(g, "horizon_rise", lambda name, ra, dec, after: after)
+    monkeypatch.setattr(g, "horizon_set", lambda *a, **k: None)
+    monkeypatch.setattr(g, "astro_dusk", lambda near: datetime(2026, 12, 31, 18, 10))
+    monkeypatch.setattr(g, "_max_seconds_for", lambda name: None)
+    s = [{"name": "menkalinanfiber", "ra_hours": 5.94, "dec_degrees": 44.84, "seconds": None,
+          "start": datetime(2026, 12, 31, 23), "end": datetime(2027, 1, 1, 0)},
+         {"name": "capellafiber", "ra_hours": 5.23, "dec_degrees": 45.89, "seconds": None,
+          "start": datetime(2027, 1, 1, 0), "end": datetime(2027, 1, 1, 1)}]
+    if hold_first:
+        s[0]["hold_until"] = hold_first
+    if hold_second:
+        s[1]["hold_until"] = hold_second
+    return s
+
+
+def _setup_nodes(path, slot_index):
+    seq = json.loads(Path(path).read_text())
+    area = g._find_target_area(seq)
+    dso = [i for i in g._items_of(area) if g._short_type(i) == "DeepSkyObjectContainer"][slot_index]
+    return g._items_of(next(i for i in g._items_of(dso) if g._short_type(i) == "SequentialContainer"))
+
+
+def test_a_held_first_slot_waits_at_its_planned_start_before_it_touches_the_mount(tmp_path, monkeypatch):
+    """2026-12-31: the plan put the first target at 23:00 behind cloud forecast
+    for 20:00-22:00; the sequence would have started it at 20:20, when it
+    cleared the trees."""
+    out = _generate(tmp_path, _held_slots(monkeypatch, hold_first=datetime(2026, 12, 31, 23)))
+    nodes = _setup_nodes(out, 0)
+    kinds = [g._short_type(n) for n in nodes]
+    held = [n for n in nodes if g._short_type(n) == "WaitForTime"
+            and (n["Hours"], n["Minutes"], n["MinutesOffset"]) == (23, 0, 0)]
+    assert len(held) == 1, kinds
+    seq = json.loads(Path(out).read_text())
+    prov = held[0]["SelectedProvider"]
+    prov_type = prov.get("$type") or g._index_ids(seq)[prov["$ref"]]["$type"]
+    assert prov_type == g.TIME_PROVIDER_TYPE
+    moves = ("Tracking", "Center", "CenterAndRotate", "SwitchFilter", "RunAutofocus", "WaitUntilAboveHorizon")
+    assert nodes.index(held[0]) < min(i for i, k in enumerate(kinds) if k in moves), kinds
+    assert "ParkScope" not in kinds                      # it waits where the start sequence left it
+    # ...and the timeline says so: 23:00, not dusk; the second follows the first's end.
+    assert g.LAST_TIMELINE[0]["start"] == datetime(2026, 12, 31, 23)
+    assert g.LAST_TIMELINE[1]["start"] == datetime(2027, 1, 1, 0)
+
+
+def test_no_hold_writes_the_sequence_it_always_wrote(tmp_path, monkeypatch):
+    out = _generate(tmp_path, _held_slots(monkeypatch))
+    for k in (0, 1):
+        assert not [n for n in _setup_nodes(out, k) if g._short_type(n) == "WaitForTime"
+                    and (n.get("SelectedProvider") or {}).get("$type") == g.TIME_PROVIDER_TYPE]
+    assert g.LAST_TIMELINE[0]["start"] == datetime(2026, 12, 31, 18, 10)
+
+
+def test_a_held_later_slot_is_parked_across_its_hold(tmp_path, monkeypatch):
+    """A later slot's hold is a gap like any other: the scope parks when the
+    slot before it ends and unparks after the wait."""
+    s = _held_slots(monkeypatch, hold_second=datetime(2027, 1, 1, 0))
+    s[0]["start"], s[0]["end"] = datetime(2026, 12, 31, 19), datetime(2026, 12, 31, 20)
+    out = _generate(tmp_path, s)
+    kinds = [g._short_type(n) for n in _setup_nodes(out, 1)]
+    assert kinds.index("ParkScope") == 0 and "UnparkScope" in kinds, kinds
+    waits = [i for i, n in enumerate(_setup_nodes(out, 1)) if g._short_type(n) == "WaitForTime"
+             and (n["Hours"], n["Minutes"]) == (0, 0)]
+    assert waits and waits[0] < kinds.index("UnparkScope"), kinds
+    assert g.LAST_TIMELINE[1]["start"] == datetime(2027, 1, 1, 0)
+
+
+def test_simulated_timeline_holds_a_slot_and_asks_the_rise_from_the_hold():
+    hold = datetime(2026, 12, 31, 23)
+    slots = [{"name": "a", "hold_until": hold}, {"name": "b"}]
+    ends = [datetime(2027, 1, 1, 0), datetime(2027, 1, 1, 1)]
+    asked = []
+
+    def rise(sl, after):
+        asked.append((sl["name"], after))
+        return after
+    tl = g.simulate_timeline(slots, ends, [3600, None], datetime(2026, 12, 31, 18, 10), rise)
+    assert tl[0][:2] == (hold, datetime(2027, 1, 1, 0)) and asked[0] == ("a", hold)
+    assert tl[1][0] == datetime(2027, 1, 1, 0) and tl[1][2] == 0.0
+    # A hold already passed changes nothing.
+    tl = g.simulate_timeline([{"name": "a", "hold_until": datetime(2026, 12, 31, 17)}], [ends[0]], [None],
+                             datetime(2026, 12, 31, 18, 10), lambda sl, after: after)
+    assert tl[0][0] == datetime(2026, 12, 31, 18, 10)
+
+
+def test_the_one_target_path_holds_too(tmp_path):
+    tpl = tmp_path / "t.json"; tpl.write_text(json.dumps(_template()))
+    out = tmp_path / "out.json"
+    g.generate_sequence(tpl, "M 94", 12.8, 41.0, out, end=datetime(2027, 1, 1, 2), lint_scripts=False,
+                        hold=datetime(2026, 12, 31, 23))
+    assert [(n["Hours"], n["Minutes"]) for n in _setup_nodes(out, 0) if g._short_type(n) == "WaitForTime"
+            and n["MinutesOffset"] == 0 and n["Hours"] == 23] == [(23, 0)]

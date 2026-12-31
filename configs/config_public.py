@@ -338,6 +338,11 @@ class PublicConfig():
             # runs the emergency stop (N.I.N.A killed, roof closed on its own
             # rules, the ESTOP hold until resolve!), "abort" only aborts the
             # sequence and rings, leaving the roof where it is.
+            # A slot whose planned start the forecast decided (the hour before it
+            # is cloudy) does not begin before that start (control/slot_plan
+            # .cloud_holds, 2026-12-31): the sequence waited only for dusk and the
+            # trees, so a plan drawn behind early cloud began under it.
+            "cloud_hold": True,
             "handover_roof_check": {"enabled": True, "tries": 3, "retry_s": 180,
                                     "on_fail": "stop"},
             # The flat panel's ASCOM driver (ProgID), for the panel-off step after

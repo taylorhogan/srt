@@ -1228,6 +1228,36 @@ def wait_for_astro_dusk(setup: dict, next_id: list, shown=None) -> bool:
     return True
 
 
+def hold_until(setup: dict, at, next_id: list) -> bool:
+    """Put a WaitForTime at the fixed clock time *at* (the planner's start
+    for a slot the forecast delayed, control/slot_plan.cloud_holds) in
+    *setup*, before the first thing that waits for the target or needs the
+    mount, so the scope does not slew, centre or focus under the cloud the
+    plan stepped round. True when inserted.
+
+    N.I.N.A's WaitForTime counts a clock time already passed that night as
+    no wait at all (its day turns at noon), so a run started late, or a
+    sequence regenerated after the hold, loses nothing. With no park round
+    it the first slot's scope waits where the start sequence left it,
+    unparked at its park pose, exactly as it already waits for a target
+    that rises late; a later slot's hold is part of its gap and is parked
+    across like any other (park_across_gap, with its roof check)."""
+    items = _items_of(setup)
+    if not items or at is None:
+        return False
+    w = wall_clock(at)
+    node = {"$id": str(next_id[0]), "$type": WAIT_FOR_TIME_TYPE,
+            "Hours": w.hour, "Minutes": w.minute, "MinutesOffset": 0, "Seconds": 0,
+            "SelectedProvider": {"$id": str(next_id[0] + 1), "$type": TIME_PROVIDER_TYPE},
+            "Parent": {"$ref": setup.get("$id")}, "ErrorBehavior": 0, "Attempts": 1}
+    next_id[0] += 2
+    before = ("WaitUntilAboveHorizon", "Tracking", "Center", "CenterAndRotate", "SwitchFilter",
+              "SlewScopeToRaDec", "RunAutofocus")
+    pos = next((i for i, it in enumerate(items) if _short_type(it) in before), len(items))
+    items.insert(pos, node)
+    return True
+
+
 def _setup_of(container: dict) -> Optional[dict]:
     """The target's setup ("Wait for object to appear"): its first SequentialContainer."""
     return next((it for it in _items_of(container)
@@ -1243,7 +1273,8 @@ def simulate_timeline(slots: list, ends: list, caps: list, dusk, rise_fn, set_fn
     when the trees come first (NGC 1055 at 23:15 on 2026-11-16).
 
     The first slot starts at astronomical dusk or its rise; a later one the
-    moment the one before it ends, or at its rise. A capped slot ends at its
+    moment the one before it ends, or at its rise; and none before its
+    ``hold_until`` (a start the forecast delayed). A capped slot ends at its
     real start + cap (its TimeSpanCondition) unless its clock end comes first;
     every other slot at its clock end. *wait_s* is a later slot's idle time
     between the previous slot's real end and its rise: what decides a park.
@@ -1257,8 +1288,15 @@ def simulate_timeline(slots: list, ends: list, caps: list, dusk, rise_fn, set_fn
             out.append((None, ends[k], 0.0))
             prev_end = ends[k]
             continue
-        rise = rise_fn(slot, t)
-        start = max(t, rise) if rise is not None else t
+        hold = slot.get("hold_until")
+        if hold is not None and hold > t:
+            # The rise is asked from the hold on: the wait for the target
+            # follows the hold in the sequence.
+            rise = rise_fn(slot, hold)
+            start = max(hold, rise) if rise is not None else hold
+        else:
+            rise = rise_fn(slot, t)
+            start = max(t, rise) if rise is not None else t
         wait = (start - t).total_seconds() if k > 0 else 0.0
         end = ends[k]
         if caps[k]:
@@ -1860,6 +1898,10 @@ def generate_slots_sequence(template_path: Path, slots: list, output_path: Path,
         setup = _setup_of(c)
         if setup is not None:
             wait_for_astro_dusk(setup, next_id, shown=wall_clock(dusk))
+            if slot.get("hold_until") is not None and hold_until(setup, slot["hold_until"], next_id):
+                logging.getLogger(__name__).info(
+                    "Slot %d (%s): held until %s, the forecast's cloud before it",
+                    k + 1, slot["name"], wall_clock(slot["hold_until"]).strftime("%H:%M"))
         if k > 0:
             # Park across a long wait (GAP_PARK_MIN_S), judged on the real
             # timeline: the previous slot's simulated end to this target's
@@ -1915,6 +1957,7 @@ def generate_sequence(
     end=None,
     lint_scripts: bool = True,
     filters: Optional[dict] = None,
+    hold=None,
 ) -> dict[str, int]:
     """
     Generate a NINA imaging sequence from a template with a new target.
@@ -1933,6 +1976,8 @@ def generate_sequence(
                                 condition, astronomical dawn.
         filters:                The noon plan's filter ratio for the target (_plan_for's
                                 preset); None lets the generator decide.
+        hold:                   The target is not begun before this instant (hold_until:
+                                a start the forecast delayed). None: dusk and the trees.
 
     Returns:
         Dict mapping filter name to iteration count (empty if above_horizon_seconds not given).
@@ -1977,6 +2022,8 @@ def generate_sequence(
         if setup is not None:
             from datetime import datetime as _dt
             wait_for_astro_dusk(setup, nid, shown=wall_clock(astro_dusk(end or _dt.now().astimezone())))
+            if hold is not None:
+                hold_until(setup, hold, nid)
     _dedupe_singletons(sequence)
 
     filter_plan = _plan_for(sequence, dso_name, above_horizon_seconds, preset=filters,

@@ -95,6 +95,8 @@ def slots_record(slots) -> list:
                "end": s.end.isoformat(timespec="minutes"), "hours": int(s.good_hours)}
         if getattr(s, "filters", None):
             rec["filters"] = dict(s.filters)
+        if getattr(s, "hold_until", None):
+            rec["hold_until"] = s.hold_until.isoformat(timespec="minutes")
         out.append(rec)
     return out
 
@@ -115,7 +117,8 @@ def slots_from_record(records) -> list:
         out.append(Slot(name=str(r["dso"]), start=datetime.fromisoformat(r["start"]),
                         end=datetime.fromisoformat(r["end"]), good_hours=int(r["hours"]),
                         priority=int(r.get("priority", 5)),
-                        filters={k: int(v) for k, v in filters.items()} if filters else None))
+                        filters={k: int(v) for k, v in filters.items()} if filters else None,
+                        hold_until=datetime.fromisoformat(r["hold_until"]) if r.get("hold_until") else None))
     return out
 
 
@@ -430,6 +433,9 @@ def plan_tonight(instructions_path: Optional[str] = None) -> dict:
     dark_end = getattr(v, "last_dark_window", (None, None))[1]
     slots = slots_for(rows, dark_hours, weather_by_hour, read_queue_caps(path),
                       cfg.get("nina", {}), dark_end=dark_end) if rows and dark_hours else []
+    if cfg.get("nina", {}).get("cloud_hold", True):
+        from control import slot_plan
+        slots = slot_plan.cloud_holds(slots, dark_hours, weather_by_hour)
     plan = decide(rows, slots)
     try:
         plan = apply_disk(plan, read_disk(cfg))

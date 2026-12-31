@@ -327,3 +327,18 @@ def test_a_refuse_band_calls_the_night_off_with_the_reason():
     assert still_on["will_image"] is True and still_on["disk"]["band"] == "warn"
     unknown = NP.apply_disk(on, NP.disk_band(None, 100, 25))
     assert unknown["will_image"] is True and "why" not in unknown
+
+
+def test_a_hold_rides_the_plan_record_both_ways():
+    """2026-12-31: the scheduler builds the sequence from the conductor's
+    record, so a hold the planner set must survive the JSON."""
+    from datetime import datetime
+    from control import night_plan
+    from control.slot_plan import Slot
+    s = [Slot("menkalinanfiber", datetime(2026, 12, 31, 23), datetime(2027, 1, 1, 0), 1,
+              hold_until=datetime(2026, 12, 31, 23)),
+         Slot("capellafiber", datetime(2027, 1, 1, 0), datetime(2027, 1, 1, 1), 1)]
+    rec = night_plan.slots_record(s)
+    assert rec[0]["hold_until"] == "2026-12-31T23:00" and "hold_until" not in rec[1]
+    back = night_plan.slots_from_record(rec)
+    assert back[0].hold_until == s[0].hold_until and back[1].hold_until is None

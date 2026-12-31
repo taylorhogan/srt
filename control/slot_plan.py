@@ -93,6 +93,11 @@ class Slot:
     # apply_filters, C1 2026-10-30), or None when the generator decides.
     # Carried, never computed here: the slot planner knows nothing of filters.
     filters: Optional[dict] = None
+    # The sequence must not begin this slot before this instant (cloud_holds,
+    # 2026-12-31): the planner chose `start` because the hour before it is
+    # forecast cloudy, and N.I.N.A, left alone, starts a slot the moment the
+    # one before it ends and its target is up.
+    hold_until: Optional[datetime] = None
 
     @property
     def seconds(self) -> float:
@@ -349,6 +354,29 @@ def _plan_two(rows, flags, dark_hours, weather_by_hour, min_slot_hours, max_slot
     return [slot1]
 
 
+def cloud_holds(slots, dark_hours, weather_by_hour) -> list:
+    """*slots* again, with ``hold_until`` = its planned start on every slot
+    whose start the FORECAST decided: the dark hour just before it is one the
+    forecast refuses. Pure.
+
+    Why (2026-12-31): the plan put two targets at 23:00 and 00:00 behind
+    45-52 % cloud from 20:00 to 22:00, and the sequence, which waits only for
+    dusk and for the target to clear the trees, would have started the first
+    at 20:20 under that cloud, its one-hour cap spent before the sky cleared.
+    The forecast shaped which hours the plan counted and never when the
+    sequence began. A start decided by the trees needs no hold (N.I.N.A's
+    own wait covers the rise), nor does a slot at the first dark hour (the
+    dusk wait) or one that follows its neighbour's good hours."""
+    from dataclasses import replace
+    idx = {h: i for i, h in enumerate(dark_hours or [])}
+    out = []
+    for s in slots or []:
+        i = idx.get(s.start)
+        held = bool(i) and not (weather_by_hour or {}).get(dark_hours[i - 1].hour, False)
+        out.append(replace(s, hold_until=s.start) if held else s)
+    return out
+
+
 def signature(slots, filter_plans: Optional[dict] = None) -> tuple:
     """What a sequence generated from *slots* depends on: names, windows,
     hours and each target's filter plan, in order. Two plans with equal
@@ -369,6 +397,7 @@ def signature(slots, filter_plans: Optional[dict] = None) -> tuple:
     return tuple((s.name, s.start.isoformat() if s.start else None,
                   s.end.isoformat() if s.end else None, int(s.good_hours),
                   tuple(sorted((plans.get(s.name) or {}).items())))
+                 + ((("hold", s.hold_until.isoformat()),) if getattr(s, "hold_until", None) else ())
                  for s in (slots or []))
 
 

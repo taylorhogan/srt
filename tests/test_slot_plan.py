@@ -339,3 +339,26 @@ def test_the_last_slot_ends_at_the_dawn_minute():
     s = plan_slots([row("v1", "++++++++", priority=9), row("a", "++++++++")], HOURS, WX_ALL,
                    min_slot_hours=2, max_slots=3, max_hours={"v1": 1}, dark_end=dawn)
     assert max(x.end for x in s) == dawn
+
+
+# ---------------------------------------------------------------- a start the forecast decided (2026-12-31)
+
+def test_a_start_behind_a_cloudy_hour_is_held_and_one_behind_the_trees_is_not():
+    from control.slot_plan import cloud_holds, signature
+    wx = dict(WX_ALL); wx[21] = wx[22] = False                  # cloud for the first two dark hours
+    held = Slot("menkalinanfiber", T0 + timedelta(hours=2), T0 + timedelta(hours=3), 1)
+    after = Slot("capellafiber", T0 + timedelta(hours=3), T0 + timedelta(hours=4), 1)
+    held, after = cloud_holds([held, after], HOURS, wx)
+    assert held.hold_until == held.start                        # the hour before it is cloud
+    assert after.hold_until is None                             # the hour before it was good
+    # Clear all night: a late start is the trees', and N.I.N.A's own wait covers it.
+    late = Slot("ngc2403", T0 + timedelta(hours=4), T0 + timedelta(hours=8), 4)
+    first = Slot("squid", T0, T0 + timedelta(hours=2), 2)
+    first, clear = cloud_holds([first, late], HOURS, WX_ALL)
+    assert first.hold_until is None and clear.hold_until is None
+    # An hour the forecast does not cover counts as refused, as the planner reads it.
+    plain, (late,) = late, cloud_holds([late], HOURS, {h.hour: True for h in HOURS[4:]})
+    assert late.hold_until == late.start
+    # A hold is part of what the sequence depends on.
+    assert signature([late]) != signature([plain])
+    assert signature([plain]) == (("ngc2403", late.start.isoformat(), late.end.isoformat(), 4, ()),)
